@@ -15,14 +15,19 @@ enum DesktopReaderPolicy {
     static func visiblePage(frames: [Int: CGRect], height: CGFloat) -> Int? {
         guard height > 0 else { return nil }
         let line = height * 0.35
-        let visible = frames.filter { $0.value.height > 0 && $0.value.maxY > 0 && $0.value.minY < height }
-        return visible.min { a, b in
-            func distance(_ r: CGRect) -> CGFloat {
-                max(max(r.minY - line, 0), line - r.maxY)
+        var bestPage: Int?
+        var bestDistance: CGFloat = .infinity
+        for (page, frame) in frames {
+            guard frame.height > 0 else { continue }
+            guard frame.maxY > 0 else { continue }
+            guard frame.minY < height else { continue }
+            let distance: CGFloat = max(max(frame.minY - line, 0), line - frame.maxY)
+            if distance < bestDistance || (distance == bestDistance && page < (bestPage ?? Int.max)) {
+                bestPage = page
+                bestDistance = distance
             }
-            let da = distance(a.value), db = distance(b.value)
-            return da == db ? a.key < b.key : da < db
-        }?.key
+        }
+        return bestPage
     }
 
     static func prefetch(page: Int, count: Int, expensive: Bool) -> (near: [Int], disk: [Int]) {
