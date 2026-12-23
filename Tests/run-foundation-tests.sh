@@ -12,3 +12,8 @@ swiftc Yume/Core/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o
 
 swiftc Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"
 "$temp/design-tests"
+
+swiftc Yume/Core/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$temp/search-tests"
+"$temp/search-tests"
+swiftc Yume/Core/CatalogFilterPolicy.swift Tests/CatalogFilterPolicyTests.swift -o "$temp/catalog-tests"
+"$temp/catalog-tests"

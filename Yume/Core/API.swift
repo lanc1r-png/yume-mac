@@ -42,7 +42,7 @@ enum APIError: LocalizedError {
     }
 }
 
-struct CatalogFilter: Equatable {
+struct CatalogFilter: Hashable {
     var query: String = ""
     var sortBy: SortOption = .views
     var genres: Set<Int> = []
@@ -50,7 +50,11 @@ struct CatalogFilter: Equatable {
     var types: Set<Int> = []
     var statuses: Set<Int> = []
 
-    var activeCount: Int { genres.count + tags.count + types.count + statuses.count }
+    var yearFrom: Int? = nil
+    var yearTo: Int? = nil
+    var hasYear: Bool { yearFrom != nil || yearTo != nil }
+    var yearLabel: String { CatalogFilterPolicy.yearLabel(from: yearFrom, to: yearTo) }
+    var activeCount: Int { genres.count + tags.count + types.count + statuses.count + (hasYear ? 1 : 0) }
 
     enum SortOption: String, CaseIterable, Identifiable {
         case rating = "rate_avg"
@@ -223,7 +227,34 @@ actor AnimelibAPI {
         return try decoder.decode(T.self, from: data)
     }
 
+    /// Same explicit site and people endpoints used by Yume iOS. Never fall back to another site.
+    func universalTitles(site: LibSite, query: String, page: Int, authorID: Int?) async throws -> (items: [Anime], hasNext: Bool) {
+        var q: [URLQueryItem] = [.init(name: "site_id[]", value: site.id),
+            .init(name: "page", value: String(page)), .init(name: "limit", value: "30")]
+        if let authorID {
+            q += [.init(name: "target_id", value: String(authorID)), .init(name: "target_model", value: "people"),
+                  .init(name: "fields[]", value: "authors")]
+        } else { q.append(.init(name: "q", value: query)) }
+        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
+        let items = r.data.filter { a in
+            guard a.id > 0, CatalogFilterPolicy.includesSite(a.siteIDs, siteID: Int(site.id) ?? -1) else { return false }
+            if let authorID, let authors = a.authors { return authors.contains { $0.id == authorID } }
+            return true
+        }
+        return (items, r.meta?.hasNextPage ?? !r.data.isEmpty)
+    }
+
+    func universalPeople(query: String, page: Int) async throws -> (items: [UniversalPerson], hasNext: Bool) {
+        let q: [URLQueryItem] = [.init(name: "q", value: query), .init(name: "page", value: String(page)),
+            .init(name: "limit", value: "35")]
+        let r = try await get("/people", query: q, as: Envelope<[UniversalPerson]>.self, site: .anime)
+        return (r.data.filter { $0.id > 0 && !$0.name.isEmpty }, r.meta?.hasNextPage ?? !r.data.isEmpty)
+    }
+
     func catalog(filter: CatalogFilter, page: Int, site: LibSite = LibSite.current) async throws -> (items: [Anime], hasNext: Bool) {
+        guard CatalogFilterPolicy.valid(from: filter.yearFrom, to: filter.yearTo) else {
+            throw CatalogFilterPolicy.UnsupportedYearFilter()
+        }
         var lastError: Error = APIError.badURL
         let wantAge = UserDefaults.standard.object(forKey: "set.adult") as? Bool ?? true
         let ages = wantAge ? await ageIDs(site: site) : []
@@ -277,9 +308,20 @@ actor AnimelibAPI {
         for id in filter.statuses.sorted() { q.append(.init(name: "status[]", value: String(id))) }
         // Без этого параметра сайт скрывает часть тайтлов с возрастным ограничением (18+) даже у вошедшего пользователя
         for id in ages { q.append(.init(name: "caution[]", value: String(id))) }
+        q += CatalogFilterPolicy.yearQuery(from: filter.yearFrom, to: filter.yearTo)
         let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
+        let scoped = r.data.filter { CatalogFilterPolicy.includesSite($0.siteIDs, siteID: Int(site.id) ?? -1) }
+        if filter.hasYear, scoped.contains(where: {
+            guard let year = CatalogFilterPolicy.releaseYear($0.releaseDateString) else { return false }
+            return !CatalogFilterPolicy.contains(year, from: filter.yearFrom, to: filter.yearTo)
+        }) { throw CatalogFilterPolicy.UnsupportedYearFilter() }
+        // Unknown-year records are omitted; do not pretend a missing date matches the range.
+        let items = filter.hasYear ? scoped.filter {
+            guard let year = CatalogFilterPolicy.releaseYear($0.releaseDateString) else { return false }
+            return CatalogFilterPolicy.contains(year, from: filter.yearFrom, to: filter.yearTo)
+        } : scoped
         let hasNext = r.meta?.hasNextPage ?? !r.data.isEmpty
-        return (r.data, hasNext)
+        return (items, hasNext)
     }
 
     private var agesBySite: [String: [Int]] = [:]

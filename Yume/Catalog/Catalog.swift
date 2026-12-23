@@ -19,8 +19,13 @@ import AppKit
 final class CatalogViewModel: ObservableObject {
     @Published var items: [Anime] = []
     @Published var filter = CatalogFilter()
-    private let networkSite = LibSite.current
+    let networkSite = LibSite.current
     private var displayedFilter: CatalogFilter?
+    var hasCurrentResults: Bool { displayedFilter == filter && error == nil }
+    private var activeFilter: CatalogFilter?
+    var canLoadMore: Bool { hasNext && !isLoading && activeFilter == filter }
+    var showsCurrentItems: Bool { displayedFilter == filter }
+    var showsCurrentError: Bool { activeFilter == filter && error != nil }
     @Published var isLoading = false
     @Published var error: String?
     @Published var options = FilterOptions()
@@ -55,6 +60,7 @@ final class CatalogViewModel: ObservableObject {
     func reload() async {
         generation += 1
         loadedQuery = filter.query
+        activeFilter = filter
         page = 1; hasNext = true; error = nil
         if displayedFilter != filter { items = [] }
         isLoading = false
@@ -62,7 +68,7 @@ final class CatalogViewModel: ObservableObject {
     }
 
     func loadMore() async {
-        guard hasNext, !isLoading else { return }
+        guard hasNext, !isLoading, activeFilter == filter else { return }
         isLoading = true
         let gen = generation
         let requestedFilter = filter
@@ -79,14 +85,14 @@ final class CatalogViewModel: ObservableObject {
             }
             guard gen == generation, !Task.isCancelled, filter == requestedFilter else { return }
             if requestedPage == 1 { items = []; displayedFilter = requestedFilter }
-            let known = Set(items.map(\.id))
-            let fresh = r.items.filter { !known.contains($0.id) }
+            var known = Set(items.map(\.id))
+            let fresh = r.items.filter { known.insert($0.id).inserted }
             items += fresh
             ImageLoader.prefetch(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520, referer: networkSite.referer)
             hasNext = r.hasNext
             page = r.next
         } catch {
-            guard gen == generation, !Task.isCancelled else { return }
+            guard gen == generation, !Task.isCancelled, filter == requestedFilter else { return }
             self.error = error.localizedDescription
         }
     }
@@ -101,6 +107,7 @@ final class CatalogViewModel: ObservableObject {
 
     func resetFilters() {
         filter.genres = []; filter.tags = []; filter.types = []; filter.statuses = []
+        filter.yearFrom = nil; filter.yearTo = nil
     }
 
     func loadOptionsIfNeeded(force: Bool = false) async {
@@ -135,6 +142,7 @@ struct SearchBar: View {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.pressable)
+                .accessibilityLabel("Очистить запрос")
             }
         }
         .padding(.horizontal, 16)
@@ -147,7 +155,7 @@ struct OptionBlock: View {
     let title: String
     let items: [NamedItem]
     let keyPath: WritableKeyPath<CatalogFilter, Set<Int>>
-    @ObservedObject var vm: CatalogViewModel
+    @Binding var draft: CatalogFilter
 
     var body: some View {
         if !items.isEmpty {
@@ -156,8 +164,11 @@ struct OptionBlock: View {
                 FlowLayout(spacing: 8) {
                     ForEach(items, id: \.id) { item in
                         Chip(title: item.title,
-                             selected: item.id.map { vm.filter[keyPath: keyPath].contains($0) } ?? false) {
-                            if let id = item.id { vm.toggle(keyPath, id) }
+                             selected: item.id.map { draft[keyPath: keyPath].contains($0) } ?? false) {
+                            if let id = item.id {
+                                if draft[keyPath: keyPath].contains(id) { draft[keyPath: keyPath].remove(id) }
+                                else { draft[keyPath: keyPath].insert(id) }
+                            }
                         }
                     }
                 }
@@ -169,56 +180,99 @@ struct OptionBlock: View {
 struct FilterSheet: View {
     @ObservedObject var vm: CatalogViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var draft: CatalogFilter
+    @State private var from: String
+    @State private var to: String
+
+    init(vm: CatalogViewModel) {
+        self.vm = vm
+        _draft = State(initialValue: vm.filter)
+        _from = State(initialValue: vm.filter.yearFrom.map(String.init) ?? "")
+        _to = State(initialValue: vm.filter.yearTo.map(String.init) ?? "")
+    }
+
+    private var validYears: Bool { CatalogFilterPolicy.validInput(from: from, to: to) }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Фильтры каталога").font(.title2.bold())
+                Spacer()
+                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(18)
+            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Сортировка").font(.headline)
                         FlowLayout(spacing: 8) {
                             ForEach(CatalogFilter.SortOption.allCases) { opt in
-                                Chip(title: opt.label(LibSite.current.isBook), selected: vm.filter.sortBy == opt) {
-                                    vm.filter.sortBy = opt
+                                Chip(title: opt.label(vm.networkSite.isBook), selected: draft.sortBy == opt) {
+                                    draft.sortBy = opt
                                 }
                             }
                         }
                     }
-
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Год выпуска").font(.headline)
+                        HStack(spacing: 12) {
+                            TextField("От", text: $from).textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Год выпуска от").frame(maxWidth: 140)
+                            Text("—").foregroundStyle(.secondary)
+                            TextField("До", text: $to).textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("Год выпуска до").frame(maxWidth: 140)
+                            Button("Любой год") { from = ""; to = "" }.buttonStyle(.link)
+                        }
+                        let year = Calendar.current.component(.year, from: Date())
+                        FlowLayout(spacing: 8) {
+                            ForEach([year, year - 1, year - 2], id: \.self) { y in
+                                Chip(title: String(y), selected: from == String(y) && to == String(y)) {
+                                    from = String(y); to = String(y)
+                                }
+                            }
+                        }
+                        if !validYears {
+                            Text("Введите четырёхзначные годы: от 1800 до \(CatalogFilterPolicy.maxYear), начало не позже конца.")
+                                .font(.caption).foregroundStyle(.red)
+                        } else {
+                            Text("Можно указать одну границу. Тайтлы без известного года не показываются при фильтрации.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if vm.optionsLoading {
                         HStack { ProgressView(); Text("Загружаю жанры и теги…").foregroundStyle(.secondary) }
                     } else if vm.options.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Не удалось загрузить жанры и теги.").foregroundStyle(.secondary)
-                            Button("Повторить") { Task { await vm.loadOptionsIfNeeded(force: true) } }
-                        }
+                        Button("Повторить загрузку жанров и тегов") { Task { await vm.loadOptionsIfNeeded(force: true) } }
                     }
-
-                    OptionBlock(title: "Тип", items: vm.options.types, keyPath: \.types, vm: vm)
-                    OptionBlock(title: "Статус", items: vm.options.statuses, keyPath: \.statuses, vm: vm)
-                    OptionBlock(title: "Жанры", items: vm.options.genres, keyPath: \.genres, vm: vm)
-                    OptionBlock(title: "Теги", items: vm.options.tags, keyPath: \.tags, vm: vm)
+                    OptionBlock(title: "Тип", items: vm.options.types, keyPath: \.types, draft: $draft)
+                    OptionBlock(title: "Статус", items: vm.options.statuses, keyPath: \.statuses, draft: $draft)
+                    OptionBlock(title: "Жанры", items: vm.options.genres, keyPath: \.genres, draft: $draft)
+                    OptionBlock(title: "Теги", items: vm.options.tags, keyPath: \.tags, draft: $draft)
                 }
-                .padding()
+                .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(AppBackground())
-            .navigationTitle("Фильтры")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Сбросить") { vm.resetFilters() }
-                        .disabled(vm.filter.activeCount == 0)
+            Divider()
+            HStack {
+                Button("Сбросить фильтры") {
+                    draft.genres = []; draft.tags = []; draft.types = []; draft.statuses = []
+                    from = ""; to = ""
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Показать") {
-                        dismiss()
-                        Task { await vm.reload() }
-                    }
-                    .bold()
+                Spacer()
+                Button("Показать") {
+                    draft.yearFrom = CatalogFilterPolicy.parseInput(from)
+                    draft.yearTo = CatalogFilterPolicy.parseInput(to)
+                    vm.filter = draft
+                    dismiss()
                 }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!validYears)
             }
+            .padding(18)
         }
+        .background(AppBackground())
         .task { await vm.loadOptionsIfNeeded() }
     }
 }
@@ -236,9 +290,23 @@ struct CatalogView: View {
     @ObservedObject private var searches = SearchHistory.shared
     @State private var randomTarget: Anime?
     @State private var showRandom = false
+    @State private var searchDestination: SearchTitleDestination?
+    @State private var searchOpen = false
     @State private var rolling = false
     @AppStorage("catalog.cardSize") private var cardSize = 150.0
-    private var columns: [GridItem] { [GridItem(.adaptive(minimum: cardSize), spacing: 16, alignment: .top)] }
+    @Environment(\.yumeAccentHex) private var accentHex
+    private var columns: [GridItem] {
+        let size = min(max(cardSize, 110), 300)
+        return [GridItem(.adaptive(minimum: size, maximum: size + 72), spacing: 16, alignment: .top)]
+    }
+
+    private func consumeSearchDestination() {
+        guard let target = router.pendingSearchTitle, target.site == vm.networkSite,
+              target.site == LibSite.current else { return }
+        router.pendingSearchTitle = nil
+        searchDestination = target
+        searchOpen = true
+    }
 
     private func applyPendingCatalogRequest() {
         var changed = false
@@ -248,7 +316,7 @@ struct CatalogView: View {
             vm.filter.genres = g; vm.filter.tags = t; vm.filter.types = []; vm.filter.statuses = []
             router.pendingGenres = nil; router.pendingTags = nil; changed = true
         }
-        if changed { Task { await vm.reload() } }
+        if changed && vm.hasCurrentResults { Task { await vm.reload() } }
     }
 
     private func roll() {
@@ -256,18 +324,19 @@ struct CatalogView: View {
         rolling = true
         Haptics.tap()
         let filter = vm.filter
+        let site = vm.networkSite
         Task { @MainActor in
             var pick: Anime?
             for _ in 0..<3 where pick == nil {
-                if let r = try? await AnimelibAPI.shared.catalog(filter: filter, page: Int.random(in: 1...25)) {
+                if let r = try? await AnimelibAPI.shared.catalog(filter: filter, page: Int.random(in: 1...25), site: site) {
                     pick = r.items.randomElement()
                 }
             }
-            if pick == nil, let r = try? await AnimelibAPI.shared.catalog(filter: filter, page: 1) {
+            if pick == nil, let r = try? await AnimelibAPI.shared.catalog(filter: filter, page: 1, site: site) {
                 pick = r.items.randomElement()
             }
             rolling = false
-            if let a = pick {
+            if let a = pick, LibSite.current == site {
                 randomTarget = a
                 showRandom = true
                 Haptics.success()
@@ -288,7 +357,7 @@ struct CatalogView: View {
             Text(title)
         }
         .font(.subheadline.weight(.medium))
-        .foregroundStyle(accent ? Color.white : Color.primary)
+        .foregroundStyle(accent ? (AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white) : Color.primary)
         .padding(.horizontal, 14)
         .frame(height: 34)
         .background {
@@ -335,104 +404,131 @@ struct CatalogView: View {
         .help("Фильтры каталога (⇧⌘F)")
     }
 
+    private var catalogSearch: some View {
+        SearchBar(text: $vm.filter.query) { searches.add(vm.filter.query) }
+            .frame(minWidth: 160, idealWidth: 280, maxWidth: 440)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 8) {
+            Picker("Сортировка", selection: $vm.filter.sortBy) {
+                ForEach(CatalogFilter.SortOption.allCases) { option in
+                    Text(option.label(vm.networkSite.isBook)).tag(option)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .help("Сортировка")
+            .fixedSize()
+            sizeButton
+            filterButton
+            randomButton
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Каталог · \(vm.networkSite.title)").font(.title2.bold())
+            ViewThatFits(in: .horizontal) {
+                HStack { catalogSearch; Spacer(minLength: 10); tools }
+                VStack(alignment: .leading, spacing: 10) { catalogSearch; tools }
+            }
+            if vm.filter.activeCount > 0 {
+                HStack(spacing: 8) {
+                    Text("Фильтры: \(vm.filter.activeCount)").font(.caption).foregroundStyle(.secondary)
+                    if vm.filter.hasYear {
+                        Chip(title: vm.filter.yearLabel + " ×", selected: true) {
+                            vm.filter.yearFrom = nil; vm.filter.yearTo = nil
+                        }
+                    }
+                    Button("Сбросить") { vm.resetFilters() }.buttonStyle(.link)
+                }
+            } else if vm.filter.query.isEmpty && !searches.items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(searches.items, id: \.self) { term in
+                            Chip(title: term, selected: false) { vm.filter.query = term }
+                        }
+                        Button { searches.clear() } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Очистить историю поиска")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
     var body: some View {
         NavigationStack {
-            GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 10) {
-                    HStack(spacing: 12) {
-                        Text(LibSite.current.title)
-                            .font(.largeTitle.bold())
-                        SearchBar(text: $vm.filter.query) {
-                            searches.add(vm.filter.query)
-                            Task { await vm.reload() }
+            VStack(spacing: 0) {
+                header
+                Divider()
+                ScrollViewReader { reader in
+                    ScrollView {
+                        Color.clear.frame(height: 1).id("catalog-top")
+                        if let e = vm.error, vm.showsCurrentError {
+                            VStack(spacing: 12) {
+                                Text(e).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                                Button("Повторить") { Task { await vm.reload() } }
+                            }
+                            .padding(18)
                         }
-                        .frame(maxWidth: 440)
-                        Spacer(minLength: 8)
-                        randomButton
-                        sizeButton
-                        filterButton
-                    }
-                    if vm.filter.query.isEmpty && !searches.items.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                                ForEach(searches.items, id: \.self) { q in
-                                    Chip(title: q, selected: false) {
-                                        vm.filter.query = q
-                                        Task { await vm.reload() }
-                                    }
-                                }
-                                Button { searches.clear() } label: {
-                                    Image(systemName: "xmark.circle").foregroundStyle(.secondary)
+                        if vm.items.isEmpty && !vm.isLoading && vm.error == nil && vm.hasCurrentResults {
+                            Text("Ничего не найдено").foregroundStyle(.secondary).padding(.top, 40)
+                        }
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                            ForEach(vm.showsCurrentItems ? vm.items : []) { anime in
+                                TitleLink(anime: anime) {
+                                    AnimeCard(anime: anime, status: favStatus(anime),
+                                        mark: vm.showsUpdateMarks ? (vm.newIDs.contains(anime.id) ? "НОВОЕ" : "НОВАЯ ГЛАВА") : nil,
+                                        subtitle: CatalogFilterPolicy.releaseYear(anime.releaseDateString).map(String.init))
                                 }
                                 .buttonStyle(.pressable)
+                                .onAppear {
+                                    if vm.items.suffix(4).contains(where: { $0.id == anime.id }), vm.error == nil {
+                                        Task { await vm.loadMore() }
+                                    }
+                                }
                             }
                         }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        if vm.isLoading || (!vm.showsCurrentItems && !vm.showsCurrentError) { ProgressView().padding() }
+                        else if vm.canLoadMore && vm.error == nil {
+                            Button("Показать ещё") { Task { await vm.loadMore() } }.padding(16)
+                        }
                     }
+                    .onChange(of: vm.filter) { _, _ in reader.scrollTo("catalog-top", anchor: .top) }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, geo.safeAreaInsets.top + 4)
-                .padding(.bottom, 10)
-
-                if let e = vm.error, vm.items.isEmpty {
-                    VStack(spacing: 12) {
-                        Text(e).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                        Button("Повторить") { Task { await vm.reload() } }
-                    }
-                    .padding(.top, 60).padding(.horizontal)
-                } else if vm.items.isEmpty && !vm.isLoading {
-                    Text("Ничего не найдено")
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 80)
-                }
-                LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(vm.items) { anime in
-                        TitleLink(anime: anime) { AnimeCard(anime: anime, status: favStatus(anime), mark: vm.showsUpdateMarks ? (vm.newIDs.contains(anime.id) ? "НОВОЕ" : "НОВАЯ ГЛАВА") : nil) }
-                            .buttonStyle(.pressable)
-                            .task { await vm.loadNewIDs() }
-                            .onAppear {
-                                if vm.items.suffix(8).contains(where: { $0.id == anime.id }) { Task { await vm.loadMore() } }
-                            }
-                    }
-                }
-                .padding(.horizontal, 14)
-                if vm.isLoading { ProgressView().padding() }
-            }
-            .scrollDismissesKeyboard(.immediately)
-            .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
-            .ignoresSafeArea(edges: .top)
-            .overlay(alignment: .top) {
-                // мягкое размытие под строкой состояния: обложки заезжают под неё, как в системных приложениях
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .frame(height: geo.safeAreaInsets.top + 14)
-                    .mask(LinearGradient(stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.75),
-                        .init(color: .clear, location: 1)
-                    ], startPoint: .top, endPoint: .bottom))
-                    .allowsHitTesting(false)
-                    .offset(y: -geo.safeAreaInsets.top)
-            }
+                .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
             }
             .background(AppBackground())
             .toolbar(.hidden, for: .navBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
             .navigationDestination(isPresented: $showRandom) { randomDestination }
-            .macSheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
-            .task { if vm.items.isEmpty { await vm.reload() } }
-            .task { await SiteListSync.syncIfDue() }
-            .task(id: vm.filter.query) {
-                // живой поиск: ждём, пока вы закончите печатать
-                guard vm.filter.query != vm.loadedQuery else { return }
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                if Task.isCancelled || vm.filter.query == vm.loadedQuery { return }
-                await vm.reload()
+            .navigationDestination(isPresented: $searchOpen) {
+                if let target = searchDestination {
+                    Group {
+                        if target.site.isBook { NovelDetailView(novel: Novel(target.anime)).macPushed(980) }
+                        else { DetailView(anime: target.anime).macPushed() }
+                    }.id(target.id)
+                }
             }
-            .onAppear { applyPendingCatalogRequest() }
+            .macSheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
+            .task(id: vm.filter) {
+                if vm.hasCurrentResults { return }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, !vm.hasCurrentResults else { return }
+                await vm.reload()
+                if !Task.isCancelled { await vm.loadNewIDs() }
+            }
+            .task { await SiteListSync.syncIfDue() }
+            .onAppear { applyPendingCatalogRequest(); consumeSearchDestination() }
             .onChange(of: router.catalogRequestID) { _, _ in applyPendingCatalogRequest() }
+            .onChange(of: router.pendingSearchTitle?.id) { _, _ in consumeSearchDestination() }
         }
     }
 }
