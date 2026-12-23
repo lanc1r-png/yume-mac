@@ -17,6 +17,7 @@ import AppKit
 struct MangaReaderView: View {
     let novel: Anime
     let chapters: [NovelChapter]
+    private let networkSite: LibSite
     @State private var index: Int
     @State private var pages: [MangaPage] = []
     @State private var loading = true
@@ -55,6 +56,7 @@ struct MangaReaderView: View {
     init(novel: Anime, chapters: [NovelChapter], start: Int) {
         self.novel = novel
         self.chapters = chapters
+        self.networkSite = LibSite.current
         _titleMode = State(initialValue: UserDefaults.standard.string(forKey: "manga.mode.\(novel.id)") ?? "auto")
         let saved = UserDefaults.standard.data(forKey: "manga.tprefs.\(novel.id)")
             .flatMap { try? JSONDecoder().decode(MangaTitlePrefs.self, from: $0) }
@@ -698,7 +700,7 @@ struct MangaReaderView: View {
         SiteSync.view(novelID: novel.id, chapterID: ch.id)
         scheduleHistory(ch)
         do {
-            let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id)
+            let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id, site: networkSite)
             if Task.isCancelled { return }
             pages = result
             if result.isEmpty {

@@ -42,6 +42,7 @@ final class AuthStore: ObservableObject {
     func signIn(access: String, refresh: String?) async {
         token = access
         Keychain.set(access, key: "lib.token")
+        await RequestGate.engine.clearMetadataCache()
         if let r = refresh { Keychain.set(r, key: "lib.refresh") }
         await refreshUser()
     }
@@ -51,6 +52,7 @@ final class AuthStore: ObservableObject {
         user = nil
         Keychain.delete("lib.token")
         Keychain.delete("lib.refresh")
+        Task { await RequestGate.engine.clearMetadataCache() }
         WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                                                 modifiedSince: .distantPast) {}
     }

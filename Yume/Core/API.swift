@@ -89,76 +89,45 @@ struct CatalogFilter: Equatable {
     }
 }
 
-/// Общая очередь запросов к сайту: не больше 4 одновременно; фоновые (проверка обновлений, синхронизация,
-/// подписи, жанры) идут по одному и пропускают вперёд то, что нужно экрану. На 429 все ждут, сколько просит сайт.
-actor RequestGate {
-    static let shared = RequestGate()
+/// Native network scheduler; the API host is shared across Lib platforms.
+enum RequestGate {
     @TaskLocal static var background = false
-
-    private var fg = 0
-    private var bg = 0
-    private var fgWaiting = 0
-    private var cooldownUntil = Date.distantPast
-    private var lastBG = Date.distantPast
-
-    func acquire(background: Bool) async {
-        if !background { fgWaiting += 1 }
-        defer { if !background { fgWaiting -= 1 } }
-        while true {
-            if Task.isCancelled { if background { bg += 1 } else { fg += 1 }; return }
-            let now = Date()
-            let wait = cooldownUntil.timeIntervalSince(now)
-            if wait > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1_000_000_000))
-                continue
-            }
-            if background {
-                if fgWaiting == 0, fg < 3, bg < 1, now.timeIntervalSince(lastBG) > 0.35 {
-                    bg += 1; lastBG = now; return
-                }
-            } else if fg + bg < 4 {
-                fg += 1; return
-            }
-            try? await Task.sleep(nanoseconds: 60_000_000)
+    @TaskLocal static var refreshMetadata = false
+    static let engine = SmartNetworkEngine { host, until in
+        if host == "api.cdnlibs.org" {
+            Task { @MainActor in RateLimitState.shared.pause(until: until) }
         }
     }
 
-    func release(background: Bool) {
-        if background { bg = max(0, bg - 1) } else { fg = max(0, fg - 1) }
-    }
-
-    /// Сайт ответил 429: пауза для всех запросов
-    func tooMany(retryAfter: Double?) {
-        let until = Date().addingTimeInterval(min(max(retryAfter ?? 15, 3), 90))
-        guard until > cooldownUntil else { return }
-        cooldownUntil = until
-        Task { @MainActor in RateLimitState.shared.pause(until: until) }
-    }
-
-    /// Запуск фоновой работы: её запросы встают в конец очереди
     static func inBackground<T>(_ work: () async throws -> T) async rethrows -> T {
         try await $background.withValue(true) { try await work() }
     }
 }
 
-/// Для экрана: сайт попросил подождать (показываем плашку с отсчётом, по окончании экраны сами повторяют загрузку)
+/// Informational only: the scheduler resumes queued requests itself.
 @MainActor
 final class RateLimitState: ObservableObject {
     static let shared = RateLimitState()
     @Published private(set) var until: Date?
-    /// Меняется, когда пауза закончилась — по нему экраны перезагружаются
-    @Published private(set) var resumed = 0
+
+    private var resumeTask: Task<Void, Never>?
 
     func pause(until d: Date) {
+        guard d > Date() else { return }
+        if let current = until, current >= d { return }
         until = d
-        Task { @MainActor in
-            while let u = self.until, u > Date() {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let remaining = d.timeIntervalSinceNow
+                if remaining <= 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(min(remaining, 60) * 1_000_000_000))
+                } catch { return }
             }
-            if self.until != nil {
-                self.until = nil
-                self.resumed += 1
-            }
+            guard !Task.isCancelled, let self, self.until == d else { return }
+            self.until = nil
+            self.resumeTask = nil
         }
     }
 }
@@ -168,12 +137,13 @@ struct RateLimitBanner: View {
     var body: some View {
         if let u = state.until {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                let left = max(0, Int(u.timeIntervalSince(ctx.date).rounded(.up)))
+                let left = max(0, Int(min(86400 * 365, u.timeIntervalSince(ctx.date).rounded(.up))))
                 HStack(spacing: 8) {
                     Image(systemName: "hourglass").font(.footnote.weight(.semibold))
-                    Text("Сайт просит подождать · повтор через \(left) с")
+                    Text("Lib API · пауза \(left) с")
                         .font(.footnote.weight(.semibold).monospacedDigit())
                 }
+                .accessibilityLabel("Общий API временно ограничил запросы. Осталось \(left) секунд.")
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Capsule().fill(Color.black.opacity(0.75)))
@@ -190,32 +160,20 @@ struct RateLimitBanner: View {
 actor AnimelibAPI {
     static let shared = AnimelibAPI()
 
-    /// Все запросы к API — через общую очередь; на 429 ждём и повторяем (экранные — до 2 раз, фоновые — 1)
-    private func send(_ req: URLRequest) async throws -> (Data, URLResponse) {
-        let bg = RequestGate.background
-        var attempt = 0
-        while true {
-            await RequestGate.shared.acquire(background: bg)
-            let r: (Data, URLResponse)
-            do {
-                r = try await session.data(for: req)
-            } catch {
-                await RequestGate.shared.release(background: bg)
-                throw error
-            }
-            await RequestGate.shared.release(background: bg)
-            if let h = r.1 as? HTTPURLResponse, h.statusCode == 429 {
-                let ra = h.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                await RequestGate.shared.tooMany(retryAfter: ra)
-                if attempt < (bg ? 1 : 2) { attempt += 1; continue }
-            }
-            if let h = r.1 as? HTTPURLResponse, [502, 503, 504].contains(h.statusCode), attempt < (bg ? 1 : 3) {
-                attempt += 1
-                try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
-                continue
-            }
-            return r
+    /// One shared scheduler; safe reads can recover from one temporary server outage.
+    /// Mutations are never automatically repeated by this transport.
+    private func send(_ req: URLRequest, metadata: Bool = false) async throws -> (Data, URLResponse) {
+        let read = SmartNetworkPolicy.safeRead(req)
+        let result = try await RequestGate.engine.data(for: req, session: session,
+            background: RequestGate.background, retries: 1, coalesce: read,
+            cacheMetadata: metadata, refresh: RequestGate.refreshMetadata)
+        if read, let http = result.1 as? HTTPURLResponse, [502, 503, 504].contains(http.statusCode) {
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            return try await RequestGate.engine.data(for: req, session: session,
+                background: RequestGate.background, retries: 0, coalesce: true,
+                cacheMetadata: metadata, refresh: true)
         }
+        return result
     }
 
     private let apiURL = "https://api.cdnlibs.org/api"
@@ -226,6 +184,9 @@ actor AnimelibAPI {
     init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 30
+        cfg.httpMaximumConnectionsPerHost = 2
+        // The scheduler scopes metadata to request headers and session identity.
+        cfg.urlCache = nil
         session = URLSession(configuration: cfg)
     }
 
@@ -239,21 +200,21 @@ actor AnimelibAPI {
         ["Referer": "https://v5.animelib.org/", "Origin": "https://v5.animelib.org"]
     }
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type) async throws -> T {
+    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = [], as type: T.Type, site: LibSite? = nil) async throws -> T {
         guard var comps = URLComponents(string: apiURL + path) else { throw APIError.badURL }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { throw APIError.badURL }
         var req = URLRequest(url: url)
-        for (k, v) in siteHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         // вошедшему пользователю сайт показывает и тайтлы 18+ (гостям они скрыты)
         let tok = Keychain.get("lib.token")
         if let t = tok { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
-        var (data, resp) = try await send(req)
+        var (data, resp) = try await send(req, metadata: true)
         if tok != nil, let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
             req.setValue(nil, forHTTPHeaderField: "Authorization")   // токен устарел: пробуем как гость
             warnGuestFallback()
-            (data, resp) = try await send(req)
+            (data, resp) = try await send(req, metadata: true)
         }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             let body = String(data: data.prefix(1500), encoding: .utf8) ?? ""
@@ -262,8 +223,7 @@ actor AnimelibAPI {
         return try decoder.decode(T.self, from: data)
     }
 
-    func catalog(filter: CatalogFilter, page: Int) async throws -> (items: [Anime], hasNext: Bool) {
-        let site = LibSite.current
+    func catalog(filter: CatalogFilter, page: Int, site: LibSite = LibSite.current) async throws -> (items: [Anime], hasNext: Bool) {
         var lastError: Error = APIError.badURL
         let wantAge = UserDefaults.standard.object(forKey: "set.adult") as? Bool ?? true
         let ages = wantAge ? await ageIDs(site: site) : []
@@ -283,51 +243,23 @@ actor AnimelibAPI {
     }
 
     /// «По рейтингу» без тайтлов с парой оценок: иначе наверх попадает всё, что оценили один-два человека на десятку.
-    func catalogRated(filter: CatalogFilter, startPage: Int) async throws -> (items: [Anime], hasNext: Bool, next: Int) {
-        // мало оценок — не «лучшее»: иначе наверху тайтлы с парой десяток
-        let minVotes = LibSite.current.isBook ? 300 : 500
+    func catalogRated(filter: CatalogFilter, startPage: Int, site: LibSite = LibSite.current) async throws -> (items: [Anime], hasNext: Bool, next: Int) {
+        let minVotes = site.isBook ? 300 : 500
         var page = startPage
         var out: [Anime] = []
         var firstRaw: [Anime] = []
         var hasNext = true
-        var batches = 0
-        var lastError: Error?
-        while batches < 6 && hasNext && out.count < 18 {
-            let pages = Array(page..<(page + 4))
-            // Четыре страницы сразу: наверху рейтинга много тайтлов с парой оценок, их надо быстро пролистать.
-            let results: [(Int, [Anime]?, Bool, Error?)] = await withTaskGroup(of: (Int, [Anime]?, Bool, Error?).self) { group in
-                for pg in pages {
-                    group.addTask {
-                        do {
-                            let r = try await AnimelibAPI.shared.catalog(filter: filter, page: pg)
-                            return (pg, r.items, r.hasNext, nil)
-                        } catch {
-                            return (pg, nil, false, error)
-                        }
-                    }
-                }
-                var all: [(Int, [Anime]?, Bool, Error?)] = []
-                for await r in group { all.append(r) }
-                return all.sorted { $0.0 < $1.0 }
-            }
-            var stop = false
-            for (_, items, next, err) in results {
-                guard let items else { lastError = err; stop = true; break }
-                if batches == 0 { firstRaw += items }
-                out += items.filter { ($0.rateVotes ?? Int.max) >= minVotes }
-                hasNext = next
-                if !next { stop = true; break }
-            }
-            page += pages.count
-            batches += 1
-            if stop { break }
+        // At most six sequential pages; no speculative four-page bursts.
+        for _ in 0..<6 {
+            try Task.checkCancellation()
+            guard hasNext, out.count < 18 else { break }
+            let r = try await catalog(filter: filter, page: page, site: site)
+            if firstRaw.isEmpty { firstRaw = r.items }
+            out += r.items.filter { ($0.rateVotes ?? Int.max) >= minVotes }
+            hasNext = r.hasNext
+            page += 1
         }
-        if out.isEmpty {
-            if firstRaw.isEmpty, let e = lastError { throw e }
-            // Фильтр по числу оценок ничего не нашёл: лучше показать список как есть, чем пустой экран.
-            out = firstRaw
-        }
-        return (out, hasNext, page)
+        return (out.isEmpty ? firstRaw : out, hasNext, page)
     }
 
     private func fetchCatalog(filter: CatalogFilter, page: Int, withSite: Bool, sort: String, site: LibSite, ages: [Int] = []) async throws -> (items: [Anime], hasNext: Bool) {
@@ -345,7 +277,7 @@ actor AnimelibAPI {
         for id in filter.statuses.sorted() { q.append(.init(name: "status[]", value: String(id))) }
         // Без этого параметра сайт скрывает часть тайтлов с возрастным ограничением (18+) даже у вошедшего пользователя
         for id in ages { q.append(.init(name: "caution[]", value: String(id))) }
-        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self)
+        let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
         let hasNext = r.meta?.hasNextPage ?? !r.data.isEmpty
         return (r.data, hasNext)
     }
@@ -356,7 +288,7 @@ actor AnimelibAPI {
     func ageIDs(site: LibSite) async -> [Int] {
         if let c = agesBySite[site.id] { return c }
         let q = [URLQueryItem(name: "fields[]", value: "ageRestriction")]
-        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [NamedItem]]>.self).data else { return [] }
+        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [NamedItem]]>.self, site: site).data else { return [] }
         let list = dict["ageRestriction"] ?? dict["age_restriction"] ?? dict.values.first ?? []
         let ids = list.compactMap { $0.id }
         if !ids.isEmpty { agesBySite[site.id] = ids }
@@ -388,7 +320,7 @@ actor AnimelibAPI {
                 ] + extra
                 if withSite { q.append(.init(name: "site_id[]", value: site.id)) }
                 do {
-                    let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self)
+                    let r = try await get(site.apiPath, query: q, as: Envelope<[Anime]>.self, site: site)
                     return (r.data, r.meta?.hasNextPage ?? !r.data.isEmpty)
                 } catch APIError.http(let code, _) where (code == 422 || code == 400) && withSite {
                     continue
@@ -397,24 +329,26 @@ actor AnimelibAPI {
             throw APIError.badURL
         }
         // Настоящий запрос сайта: тайтлы автора = каталог с target_id и target_model=people.
-        if let r = try? await run([.init(name: "target_id", value: String(id)),
-                                   .init(name: "target_model", value: "people")]) {
-            return r
-        }
+        do {
+            return try await run([.init(name: "target_id", value: String(id)),
+                                  .init(name: "target_model", value: "people")])
+        } catch APIError.http(let code, _) where [400, 404, 422].contains(code) {
+        } catch APIError.badURL { }
         // Уже найденный параметр: имя и вид значения («id» или «slug»).
         if let known = authorParam[site.key] {
             let parts = known.split(separator: "|").map(String.init)
             let value = (parts.count > 1 && parts[1] == "slug") ? (slug ?? String(id)) : String(id)
             return try await run([.init(name: parts[0], value: value)])
         }
-        let baseline = (try? await run([]))?.items.map { $0.id } ?? []
+        let baseline = try await run([]).items.map { $0.id }
         let names = ["authors[]", "people[]", "author[]", "peoples[]", "persons[]", "authors", "people",
                      "author", "person", "artists[]", "creators[]", "staff[]", "people_id", "author_id"]
         var values: [(String, String)] = [("id", String(id))]
         if let sl = slug, !sl.isEmpty { values.append(("slug", sl)) }
         var log: [String] = []
         for (kind, value) in values {
-            for name in names {
+            for name in names.prefix(4) {
+                try Task.checkCancellation()
                 do {
                     let r = try await run([.init(name: name, value: value)])
                     let ids = r.items.map { $0.id }
@@ -423,9 +357,9 @@ actor AnimelibAPI {
                         return r
                     }
                     log.append("\(name)=\(kind): \(ids.isEmpty ? "пусто" : "как в общем списке")")
-                } catch APIError.http(let code, _) {
+                } catch APIError.http(let code, _) where [400, 404, 422].contains(code) {
                     log.append("\(name)=\(kind): \(code)")
-                } catch {
+                } catch APIError.badURL {
                     log.append("\(name)=\(kind): сбой")
                 }
             }
@@ -442,35 +376,31 @@ actor AnimelibAPI {
             for sub in ["titles", "works", tail, "books", "projects"] {
                 tries.append(("/people/\(key)/\(sub)", []))
             }
-            for (path, q) in tries {
+            for (path, q) in tries.prefix(6) {
+                try Task.checkCancellation()
                 let label = path + (q.isEmpty ? "" : "?" + q.map { $0.name + "=" + ($0.value ?? "") }.joined(separator: "&"))
                 do {
-                    let data = try await rawData(path, query: q)
+                    let data = try await rawData(path, query: q, site: site)
                     guard let root = J.obj(data) else { tryLog.append("\(label): не JSON"); continue }
-                    let found = titlesIn(root)
+                    let found = titlesIn(root, site: site)
                     if !found.isEmpty { return (found, false) }
                     tryLog.append("\(label): ответ есть, тайтлов нет")
-                } catch APIError.http(let code, _) {
+                } catch APIError.http(let code, _) where [400, 404, 422].contains(code) {
                     tryLog.append("\(label): HTTP \(code)")
-                } catch {
+                } catch APIError.badURL {
                     tryLog.append("\(label): сбой")
                 }
             }
         }
-        var keys = ""
-        if let data = try? await rawData("/people/\(key)"), let root = J.obj(data) as? [String: Any],
-           let d = root["data"] as? [String: Any] {
-            keys = d.keys.sorted().joined(separator: ", ")
-        }
         throw APIError.http(404, "Фильтр по автору не сработал (параметры каталога не меняют выдачу).\n"
-                            + tryLog.joined(separator: "\n") + "\nПоля автора: " + keys)
+                            + tryLog.joined(separator: "\n"))
     }
 
     /// Собирает тайтлы из любого ответа: объекты с id и slug_url (авторов, людей и команды пропускаем).
-    private func titlesIn(_ root: Any, onlyAnime: Bool = false) -> [Anime] {
+    private func titlesIn(_ root: Any, onlyAnime: Bool = false, site: LibSite = LibSite.current) -> [Anime] {
         var out: [Anime] = []
         var seen = Set<Int>()
-        let siteKey = LibSite.current.key
+        let siteKey = site.key
         func walk(_ v: Any) {
             if let d = v as? [String: Any] {
                 let model = (d["model"] as? String)?.lowercased() ?? ""
@@ -495,16 +425,17 @@ actor AnimelibAPI {
 
     /// «Похожие» и «Связанное» для карточки тайтла (формат ответа разбираем мягко).
     func similarTitles(slug: String) async -> (similar: [Anime], related: [Anime], adapt: [Anime], note: String) {
-        let base = LibSite.current.apiPath + "/" + slug
+        let site = LibSite.current
+        let base = site.apiPath + "/" + slug
         var notes: [String] = []
         var lists: [[Anime]] = []
         var adapt: [Anime] = []
         for sub in ["similar", "relations"] {
             do {
-                let data = try await rawData(base + "/" + sub)
+                let data = try await rawData(base + "/" + sub, site: site)
                 if let root = J.obj(data) {
-                    lists.append(titlesIn(root).filter { $0.slugUrl != slug })
-                    if sub == "relations", LibSite.current.isBook { adapt = titlesIn(root, onlyAnime: true) }
+                    lists.append(titlesIn(root, site: site).filter { $0.slugUrl != slug })
+                    if sub == "relations", site.isBook { adapt = titlesIn(root, onlyAnime: true, site: site) }
                 } else {
                     lists.append([])
                     notes.append("\(sub): не JSON")
@@ -521,18 +452,18 @@ actor AnimelibAPI {
     }
 
     /// Списки жанров, тегов, типов и статусов берём у сайта.
-    func filterOptions() async -> FilterOptions {
+    func filterOptions(site: LibSite = LibSite.current) async -> FilterOptions {
         var o = FilterOptions()
-        o.genres = await constantList("genres", keys: ["genres"])
-        o.tags = await constantList("tags", keys: ["tags"])
-        o.types = await constantList("types", keys: ["types", "type"])
-        o.statuses = await constantList("status", keys: ["status", "statuses"])
+        o.genres = await constantList("genres", keys: ["genres"], site: site)
+        o.tags = await constantList("tags", keys: ["tags"], site: site)
+        o.types = await constantList("types", keys: ["types", "type"], site: site)
+        o.statuses = await constantList("status", keys: ["status", "statuses"], site: site)
         return o
     }
 
-    private func constantList(_ field: String, keys: [String]) async -> [NamedItem] {
+    private func constantList(_ field: String, keys: [String], site: LibSite) async -> [NamedItem] {
         let q = [URLQueryItem(name: "fields[]", value: field)]
-        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [NamedItem]]>.self).data else {
+        guard let dict = try? await get("/constants", query: q, as: Envelope<[String: [NamedItem]]>.self, site: site).data else {
             return []
         }
         var list: [NamedItem] = []
@@ -560,10 +491,11 @@ actor AnimelibAPI {
             req.httpBody = try JSONSerialization.data(withJSONObject: j)
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        var (data, resp) = try await send(req)
-        if token == nil, auth != nil, let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
+        var (data, resp) = try await send(req, metadata: SmartNetworkPolicy.metadataTTL(req) != nil)
+        if SmartNetworkPolicy.safeRead(req), token == nil, auth != nil,
+           let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 {
             req.setValue(nil, forHTTPHeaderField: "Authorization")
-            (data, resp) = try await send(req)
+            (data, resp) = try await send(req, metadata: SmartNetworkPolicy.metadataTTL(req) != nil)
         }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode, String(data: data.prefix(1500), encoding: .utf8) ?? "")
@@ -591,12 +523,18 @@ actor AnimelibAPI {
     func details(slug: String) async throws -> Anime {
         let base = ["summary", "genres", "authors", "otherNames"]
         func query(_ f: [String]) -> [URLQueryItem] { f.map { URLQueryItem(name: "fields[]", value: $0) } }
-        let path = LibSite.current.apiPath + "/" + slug
-        if let a = try? await get(path, query: query(base + ["tags", "rate_avg"]), as: Envelope<Anime>.self).data { return a }
+        let site = LibSite.current
+        let path = site.apiPath + "/" + slug
         do {
-            return try await get(path, query: query(base + ["rate_avg"]), as: Envelope<Anime>.self).data
-        } catch {
-            return try await get(path, query: query(base), as: Envelope<Anime>.self).data
+            return try await get(path, query: query(base + ["tags", "rate_avg"]), as: Envelope<Anime>.self, site: site).data
+        } catch APIError.http(let code, _) where code == 400 || code == 422 {
+            do {
+                return try await get(path, query: query(base + ["rate_avg"]), as: Envelope<Anime>.self, site: site).data
+            } catch APIError.http(let code, _) where code == 400 || code == 422 {
+                return try await get(path, query: query(base), as: Envelope<Anime>.self, site: site).data
+            }
+        } catch is DecodingError {
+            return try await get(path, query: query(base), as: Envelope<Anime>.self, site: site).data
         }
     }
 

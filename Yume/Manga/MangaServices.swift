@@ -20,6 +20,7 @@ struct MangaPage: Identifiable, Hashable {
     let urls: [URL]
     let width: CGFloat
     let height: CGFloat
+    var referer: String = LibSite.manga.referer
 
     var url: URL { urls[0] }
     var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
@@ -40,11 +41,12 @@ actor MangaImageServers {
     private let fallback = "https://img3.cdnlibs.org"
 
     func bases(site: LibSite? = nil) async -> [String] {
-        let siteID = (site ?? LibSite.current).id
+        let capturedSite = site ?? LibSite.current
+        let siteID = capturedSite.id
         if let c = cachedBy[siteID] { return c }
         var list: [String] = []
         let q = [URLQueryItem(name: "fields[]", value: "imageServers")]
-        if let data = try? await AnimelibAPI.shared.rawData("/constants", query: q, site: site),
+        if let data = try? await AnimelibAPI.shared.rawData("/constants", query: q, site: capturedSite),
            let root = J.obj(data) as? [String: Any],
            let d = root["data"] as? [String: Any],
            let arr = d["imageServers"] as? [[String: Any]] {
@@ -73,14 +75,14 @@ actor MangaImageServers {
 
     /// Сравнивает размер первой страницы на каждом сервере и ставит вперёд тот, что отдаёт файл побольше:
     /// сжатая копия всегда меньше оригинала. Результат запоминается для сайта.
-    func ranked(_ input: [String], samplePath: String) async -> [String] {
+    func ranked(_ input: [String], samplePath: String, site: LibSite = LibSite.current) async -> [String] {
         // одинаковые адреса в списке серверов бывают: без этого словарь ниже падал
         var seen = Set<String>()
         let bases = input.filter { seen.insert($0).inserted }
-        let siteID = LibSite.current.id
+        let siteID = site.id
         if let r = rankedBy[siteID] { return r }
         guard bases.count > 1 else { return bases }
-        let referer = LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer
+        let referer = site.isManga ? site.referer : LibSite.manga.referer
         let probe = Array(bases.prefix(4))
         var sizes: [String: Int] = [:]
         await withTaskGroup(of: (String, Int).self) { group in
@@ -92,7 +94,7 @@ actor MangaImageServers {
                     req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
                     req.setValue(referer, forHTTPHeaderField: "Referer")
                     req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                    guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                    guard let (data, resp) = try? await RequestGate.engine.data(for: req, session: .shared, background: true, retries: 0, coalesce: true),
                           let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return (b, 0) }
                     if let cr = http.value(forHTTPHeaderField: "Content-Range"),
                        let total = cr.split(separator: "/").last.flatMap({ Int($0) }) { return (b, total) }
@@ -153,20 +155,21 @@ enum MangaService {
         return out.isEmpty ? nil : out
     }
 
-    static func pages(slug: String, chapter c: NovelChapter, novelID: Int? = nil) async throws -> [MangaPage] {
+    static func pages(slug: String, chapter c: NovelChapter, novelID: Int? = nil,
+                      site: LibSite = LibSite.current) async throws -> [MangaPage] {
         if let n = novelID, let local = await localPages(novel: n, chapter: c.id) { return local }
         let data = try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
-                                                        query: NovelService.chapterQuery(c))
+                                                        query: NovelService.chapterQuery(c), site: site)
         guard let root = J.obj(data) as? [String: Any],
               let d = root["data"] as? [String: Any] else { throw APIError.badURL }
-        var bases = await MangaImageServers.shared.bases()
+        var bases = await MangaImageServers.shared.bases(site: site)
         if let first = (d["pages"] as? [[String: Any]])?.first, let path = J.str(first["url"]) ?? J.str(first["image"]) {
-            bases = await MangaImageServers.shared.ranked(bases, samplePath: path)
+            bases = await MangaImageServers.shared.ranked(bases, samplePath: path, site: site)
         }
-        return parse(d, bases: bases)
+        return parse(d, bases: bases, site: site)
     }
 
-    static func parse(_ d: [String: Any], bases: [String]) -> [MangaPage] {
+    static func parse(_ d: [String: Any], bases: [String], site: LibSite = LibSite.current) -> [MangaPage] {
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
         for p in raw {
@@ -178,7 +181,8 @@ enum MangaService {
                 }
             }
             if urls.isEmpty { continue }
-            out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"])))
+            out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"]),
+                                 referer: site.isManga ? site.referer : LibSite.manga.referer))
         }
         return out
     }
@@ -207,14 +211,16 @@ actor MangaImageStore {
     func image(for page: MangaPage) async -> UIImage? {
         let key = ImageCache.key(page.url, page.maxPixel)
         if let c = ImageCache.shared.object(forKey: key) { return c }
-        let id = key as String
+        let id = (key as String) + "#" + page.referer
         if let t = inflight[id] { return await t.value.0 }
         let urls = page.urls
         let pxW = page.pxWidth
+        let referer = page.referer
         let t = Task.detached(priority: .userInitiated) { () -> (UIImage?, String) in
             var note = ""
             for round in 0..<2 {
                 for u in urls {
+                    if Task.isCancelled { return (nil, "Отменено") }
                     if u.isFileURL {
                         if let data = try? Data(contentsOf: u),
                            let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
@@ -225,12 +231,13 @@ actor MangaImageStore {
                         continue
                     }
                     var req = URLRequest(url: u)
-                    req.setValue(LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer, forHTTPHeaderField: "Referer")
+                    req.setValue(referer, forHTTPHeaderField: "Referer")
                     req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                     req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
                     do {
-                        let (data, resp) = try await MangaImageStore.session.data(for: req)
+                        let (data, resp) = try await RequestGate.engine.data(for: req, session: MangaImageStore.session, retries: 0, coalesce: true)
                         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                        if code == 429 { return (nil, "CDN ограничил запросы. Повторите после паузы.") }
                         if (200..<300).contains(code) {
                             if let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
                                 ImageCache.store(img, key)
@@ -262,11 +269,14 @@ actor MangaImageStore {
         for u in page.urls {
             if Task.isCancelled || u.isFileURL { return }
             var req = URLRequest(url: u)
-            req.setValue(LibSite.current.isManga ? LibSite.current.referer : LibSite.manga.referer, forHTTPHeaderField: "Referer")
+            req.setValue(page.referer, forHTTPHeaderField: "Referer")
             req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
             req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
-            if let (_, resp) = try? await MangaImageStore.session.data(for: req),
-               let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code) { return }
+            if let (_, resp) = try? await RequestGate.engine.data(for: req, session: MangaImageStore.session,
+                background: true, retries: 0, coalesce: true),
+               let code = (resp as? HTTPURLResponse)?.statusCode {
+                if code == 429 || (200..<300).contains(code) { return }
+            }
         }
     }
 }

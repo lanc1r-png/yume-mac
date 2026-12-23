@@ -19,6 +19,8 @@ import AppKit
 final class CatalogViewModel: ObservableObject {
     @Published var items: [Anime] = []
     @Published var filter = CatalogFilter()
+    private let networkSite = LibSite.current
+    private var displayedFilter: CatalogFilter?
     @Published var isLoading = false
     @Published var error: String?
     @Published var options = FilterOptions()
@@ -32,7 +34,7 @@ final class CatalogViewModel: ObservableObject {
     @Published private(set) var newIDs: Set<Int> = []
     private var newIDsLoaded = false
 
-    var showsUpdateMarks: Bool { LibSite.current.isBook && filter.sortBy == .lastEpisode }
+    var showsUpdateMarks: Bool { networkSite.isBook && filter.sortBy == .lastEpisode }
 
     func loadNewIDs() async {
         guard showsUpdateMarks, !newIDsLoaded else { return }
@@ -41,7 +43,9 @@ final class CatalogViewModel: ObservableObject {
         f.sortBy = .newest
         var ids = Set<Int>()
         for pg in 1...3 {
-            guard let r = try? await AnimelibAPI.shared.catalog(filter: f, page: pg) else { break }
+            guard let r = try? await RequestGate.inBackground({
+                try await AnimelibAPI.shared.catalog(filter: f, page: pg, site: networkSite)
+            }) else { break }
             ids.formUnion(r.items.map { $0.id })
             if !r.hasNext { break }
         }
@@ -51,7 +55,8 @@ final class CatalogViewModel: ObservableObject {
     func reload() async {
         generation += 1
         loadedQuery = filter.query
-        page = 1; hasNext = true; items = []; error = nil
+        page = 1; hasNext = true; error = nil
+        if displayedFilter != filter { items = [] }
         isLoading = false
         await loadMore()
     }
@@ -60,24 +65,28 @@ final class CatalogViewModel: ObservableObject {
         guard hasNext, !isLoading else { return }
         isLoading = true
         let gen = generation
+        let requestedFilter = filter
+        let requestedPage = page
+        error = nil
         defer { if gen == generation { isLoading = false } }
         do {
             let r: (items: [Anime], hasNext: Bool, next: Int)
-            if filter.sortBy == .rating {
-                r = try await AnimelibAPI.shared.catalogRated(filter: filter, startPage: page)
+            if requestedFilter.sortBy == .rating {
+                r = try await AnimelibAPI.shared.catalogRated(filter: requestedFilter, startPage: requestedPage, site: networkSite)
             } else {
-                let x = try await AnimelibAPI.shared.catalog(filter: filter, page: page)
-                r = (x.items, x.hasNext, page + 1)
+                let x = try await AnimelibAPI.shared.catalog(filter: requestedFilter, page: requestedPage, site: networkSite)
+                r = (x.items, x.hasNext, requestedPage + 1)
             }
-            guard gen == generation else { return }
+            guard gen == generation, !Task.isCancelled, filter == requestedFilter else { return }
+            if requestedPage == 1 { items = []; displayedFilter = requestedFilter }
             let known = Set(items.map(\.id))
             let fresh = r.items.filter { !known.contains($0.id) }
             items += fresh
-            ImageLoader.prefetch(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520)
+            ImageLoader.prefetch(fresh.compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 520, referer: networkSite.referer)
             hasNext = r.hasNext
             page = r.next
         } catch {
-            guard gen == generation else { return }
+            guard gen == generation, !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
     }
@@ -97,7 +106,11 @@ final class CatalogViewModel: ObservableObject {
     func loadOptionsIfNeeded(force: Bool = false) async {
         guard !optionsLoading, force || options.isEmpty else { return }
         optionsLoading = true
-        options = await AnimelibAPI.shared.filterOptions()
+        let loaded = await AnimelibAPI.shared.filterOptions(site: networkSite)
+        if !loaded.genres.isEmpty { options.genres = loaded.genres }
+        if !loaded.tags.isEmpty { options.tags = loaded.tags }
+        if !loaded.types.isEmpty { options.types = loaded.types }
+        if !loaded.statuses.isEmpty { options.statuses = loaded.statuses }
         optionsLoading = false
     }
 }
@@ -376,7 +389,7 @@ struct CatalogView: View {
                 if vm.isLoading { ProgressView().padding() }
             }
             .scrollDismissesKeyboard(.immediately)
-            .refreshable { await vm.reload() }
+            .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
             .ignoresSafeArea(edges: .top)
             .overlay(alignment: .top) {
                 // мягкое размытие под строкой состояния: обложки заезжают под неё, как в системных приложениях
@@ -400,9 +413,6 @@ struct CatalogView: View {
             .macSheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
             .task { if vm.items.isEmpty { await vm.reload() } }
             .task { await SiteListSync.syncIfDue() }
-            .onReceive(RateLimitState.shared.$resumed.dropFirst()) { _ in
-                if vm.error != nil || vm.items.isEmpty { Task { await vm.reload() } }
-            }
             .task(id: vm.filter.query) {
                 // живой поиск: ждём, пока вы закончите печатать
                 guard vm.filter.query != vm.loadedQuery else { return }

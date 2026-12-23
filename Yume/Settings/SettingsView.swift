@@ -529,6 +529,8 @@ struct SettingsView: View {
             }
             .padding(.vertical, 9)
             .onAppear { imageCacheBytes = ImageLoader.cachesBytes }
+            rowDivider
+            linkRow("network", "Сеть и запросы", "очередь, ограничения и кэш каталога") { NetworkStatusView() }
         }
     }
 
