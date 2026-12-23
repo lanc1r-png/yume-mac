@@ -42,7 +42,7 @@ actor ImageLoader {
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = ImageLoader.diskCache
         cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.httpMaximumConnectionsPerHost = 8
+        cfg.httpMaximumConnectionsPerHost = 4
         cfg.timeoutIntervalForRequest = 20
         session = URLSession(configuration: cfg)
     }
@@ -62,20 +62,21 @@ actor ImageLoader {
         MangaImageStore.diskCache.removeAllCachedResponses()
     }
 
-    func image(_ url: URL, referer: String, maxPixel: CGFloat) async -> UIImage? {
-        let key = "\(url.absoluteString)#\(Int(maxPixel))"
+    func image(_ url: URL, referer: String, maxPixel: CGFloat, background: Bool = false) async -> UIImage? {
+        let key = "\(url.absoluteString)#\(Int(maxPixel))#\(referer)#\(background)"
         if let t = inflight[key] { return await t.value }
         let session = self.session
-        let t = Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let t = Task.detached(priority: background ? .utility : .userInitiated) { () -> UIImage? in
             for attempt in 0..<3 {
                 if Task.isCancelled { return nil }
                 var req = URLRequest(url: url)
                 req.setValue(referer, forHTTPHeaderField: "Referer")
                 req.setValue("image/*", forHTTPHeaderField: "Accept")
-                if let (data, resp) = try? await session.data(for: req) {
+                if let (data, resp) = try? await RequestGate.engine.data(for: req, session: session,
+                    background: background, retries: 0, coalesce: true) {
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
                     if (200..<300).contains(code), let img = ImageLoader.downsample(data, maxPixel: maxPixel) { return img }
-                    if (400..<500).contains(code), code != 429 { return nil }   // картинки нет: повторять бессмысленно
+                    if (400..<500).contains(code) { return nil }   // картинки нет: повторять бессмысленно
                 }
                 try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
             }
@@ -147,21 +148,20 @@ actor ImageLoader {
 
 extension ImageLoader {
     /// Заранее подгружает обложки, которые ещё не показаны на экране.
-    nonisolated static func prefetch(_ urls: [URL], maxPixel: CGFloat = 480) {
-        let list = Array(urls.prefix(40))
+    nonisolated static func prefetch(_ urls: [URL], maxPixel: CGFloat = 480, referer: String = LibSite.current.referer) {
+        let list = Array(urls.prefix(16))
         guard !list.isEmpty else { return }
-        let referer = LibSite.current.referer
         Task.detached(priority: .utility) {
             var start = 0
             while start < list.count {
-                let chunk = Array(list[start..<min(start + 4, list.count)])
-                start += 4
+                let chunk = Array(list[start..<min(start + 2, list.count)])
+                start += 2
                 await withTaskGroup(of: Void.self) { group in
                     for u in chunk {
                         group.addTask {
                             let key = ImageCache.key(u, maxPixel)
                             if ImageCache.shared.object(forKey: key) != nil { return }
-                            if let img = await ImageLoader.shared.image(u, referer: referer, maxPixel: maxPixel) {
+                            if let img = await ImageLoader.shared.image(u, referer: referer, maxPixel: maxPixel, background: true) {
                                 ImageCache.store(img, key)
                             }
                         }
@@ -191,7 +191,7 @@ enum AnimatedLoader {
             var req = URLRequest(url: url)
             req.setValue(referer, forHTTPHeaderField: "Referer")
             req.setValue("image/*", forHTTPHeaderField: "Accept")
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            guard let (data, resp) = try? await RequestGate.engine.data(for: req, session: .shared, coalesce: true),
                   (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
             else { return nil }
             return AnimatedLoader.decode(data, maxPixel: maxPixel)

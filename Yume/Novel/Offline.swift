@@ -411,20 +411,12 @@ final class DownloadManager: ObservableObject {
     private func download(_ job: Job) async throws {
         guard let slug = job.novel.slugUrl else { throw APIError.badURL }
         let c = job.chapter
-        var raw: Data?
-        var lastError: Error = APIError.badURL
-        for attempt in 0..<3 {
-            do {
-                raw = try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
-                                                           query: NovelService.chapterQuery(c), site: job.site)
-                break
-            } catch APIError.http(let code, let body) where code == 429 || code >= 500 {
-                lastError = APIError.http(code, body)
-                try await Task.sleep(nanoseconds: UInt64(3_000_000_000 * (attempt + 1)))
-            }
+        let raw = try await RequestGate.inBackground {
+            try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
+                                                query: NovelService.chapterQuery(c), site: job.site)
         }
-        guard let raw, let root = J.obj(raw) as? [String: Any],
-              let d = root["data"] as? [String: Any] else { throw lastError }
+        guard let root = J.obj(raw) as? [String: Any],
+              let d = root["data"] as? [String: Any] else { throw APIError.badURL }
         if job.store === OfflineStore.manga {
             try await downloadManga(job, raw: raw, data: d)
             return
@@ -463,8 +455,8 @@ final class DownloadManager: ObservableObject {
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
     private func downloadManga(_ job: Job, raw: Data, data d: [String: Any]) async throws {
         let c = job.chapter
-        let bases = await MangaImageServers.shared.bases(site: job.site)
-        let pages = MangaService.parse(d, bases: bases)
+        let bases = await RequestGate.inBackground { await MangaImageServers.shared.bases(site: job.site) }
+        let pages = MangaService.parse(d, bases: bases, site: job.site)
         if pages.isEmpty {
             throw NSError(domain: "offline", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "У главы нет страниц или она недоступна"])
@@ -522,13 +514,17 @@ final class DownloadManager: ObservableObject {
                 req.setValue(referer, forHTTPHeaderField: "Referer")
                 req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                 req.setValue(agent, forHTTPHeaderField: "User-Agent")
-                if let (data, resp) = try? await DownloadManager.session.data(for: req),
-                   let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
+                if let (data, resp) = try? await RequestGate.engine.data(for: req,
+                    session: DownloadManager.session, background: true, retries: 0, coalesce: true) {
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    if code == 429 { return 0 }
+                    if (200..<300).contains(code),
                    !data.isEmpty,
                    let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 {
                     guard !Task.isCancelled else { return 0 }
                     do { try OfflineFilePolicy.writeNonEmpty(data, to: file); return data.count }
                     catch { return 0 }
+                    }
                 }
             }
             if round == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
@@ -543,12 +539,15 @@ final class DownloadManager: ObservableObject {
             var req = URLRequest(url: url)
             req.timeoutInterval = 30
             req.setValue("https://ranobelib.me/", forHTTPHeaderField: "Referer")
-            if let (data, resp) = try? await DownloadManager.session.data(for: req),
-               (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-               !data.isEmpty, UIImage(data: data) != nil {
+            if let (data, resp) = try? await RequestGate.engine.data(for: req,
+                session: DownloadManager.session, background: true, retries: 0, coalesce: true) {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 429 { return 0 }
+                if (200..<300).contains(code), !data.isEmpty, UIImage(data: data) != nil {
                 guard !Task.isCancelled else { return 0 }
                 do { try OfflineFilePolicy.writeNonEmpty(data, to: file); return data.count }
                 catch { return 0 }
+                }
             }
             try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
         }

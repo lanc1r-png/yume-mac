@@ -17,6 +17,7 @@ import AppKit
 // MARK: - Главная
 @MainActor
 final class HomeViewModel: ObservableObject {
+    private let networkSite = LibSite.current
     @Published var fresh: [Anime] = []
     @Published var popular: [Anime] = []
     @Published var newest: [Anime] = []
@@ -33,24 +34,13 @@ final class HomeViewModel: ObservableObject {
         var f = CatalogFilter()
         f.sortBy = sort
         if sort == .rating {
-            // «Лучшее» меняется редко: сутки берём из памяти телефона, а обновляем в фоне
-            let key = "home.top.\(LibSite.current.key)"
-            if page == 1, let d = UserDefaults.standard.object(forKey: key + ".at") as? Date,
-               Date().timeIntervalSince(d) < 86400,
-               let data = UserDefaults.standard.data(forKey: key),
-               let list = try? JSONDecoder().decode([Anime].self, from: data), !list.isEmpty {
-                return (list, true)
-            }
+            // Previous day-long snapshots were not account-scoped; use the engine's short private cache.
             guard let r = try? await RequestGate.inBackground({
-                try await AnimelibAPI.shared.catalogRated(filter: f, startPage: page)
+                try await AnimelibAPI.shared.catalogRated(filter: f, startPage: page, site: networkSite)
             }) else { return nil }
-            if page == 1, !r.items.isEmpty, let data = try? JSONEncoder().encode(r.items) {
-                UserDefaults.standard.set(data, forKey: key)
-                UserDefaults.standard.set(Date(), forKey: key + ".at")
-            }
             return (r.items, r.hasNext)
         }
-        return try? await AnimelibAPI.shared.catalog(filter: f, page: page)
+        return try? await AnimelibAPI.shared.catalog(filter: f, page: page, site: networkSite)
     }
 
     func load(force: Bool = false) async {
@@ -69,7 +59,7 @@ final class HomeViewModel: ObservableObject {
             group.addTask { (.newest, await self.fetch(.newest)) }
             group.addTask { (.top, await self.fetch(.rating)) }
             for await (part, res) in group {
-                guard let r = res else { continue }
+                guard !Task.isCancelled, let r = res else { continue }
                 gotAny = true
                 let list = uniq(r.items)
                 switch part {
@@ -81,19 +71,20 @@ final class HomeViewModel: ObservableObject {
                 // Обложки тех же размеров, что берут карточки, иначе подгрузка уходит впустую.
                 switch part {
                 case .fresh:
-                    ImageLoader.prefetch(list.prefix(14).compactMap { $0.imageURL }, maxPixel: 480)
+                    ImageLoader.prefetch(list.prefix(14).compactMap { $0.imageURL }, maxPixel: 480, referer: networkSite.referer)
                 case .newest:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 420)
+                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 420, referer: networkSite.referer)
                 case .popular:
-                    ImageLoader.prefetch(list.prefix(1).compactMap { $0.posterURL }, maxPixel: 720)
-                    ImageLoader.prefetch(list.dropFirst().prefix(14).compactMap { $0.posterURL }, maxPixel: AnimeRow.thumbPixels)
+                    ImageLoader.prefetch(list.prefix(1).compactMap { $0.posterURL }, maxPixel: 720, referer: networkSite.referer)
+                    ImageLoader.prefetch(list.dropFirst().prefix(14).compactMap { $0.posterURL }, maxPixel: AnimeRow.thumbPixels, referer: networkSite.referer)
                 case .top:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.imageURL }, maxPixel: 480)
+                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.imageURL }, maxPixel: 480, referer: networkSite.referer)
                 }
             }
         }
+        guard !Task.isCancelled else { return }
         error = gotAny ? nil : (RateLimitState.shared.until != nil
-                                ? "Сайт просит подождать. Загрузка повторится сама."
+                                ? "API временно ограничил запросы. Повторите после окончания паузы."
                                 : "Не удалось загрузить данные. Проверьте соединение.")
     }
 
@@ -1016,12 +1007,8 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .refreshable { await vm.load(force: true) }
+                .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
                 .statusBarBlur()
-                // сайт просил подождать — как только пауза кончилась, догружаем
-                .onReceive(RateLimitState.shared.$resumed.dropFirst()) { _ in
-                    if vm.error != nil || vm.fresh.isEmpty { Task { await vm.load(force: true) } }
-                }
             }
             .background {
                 ZStack(alignment: .top) {

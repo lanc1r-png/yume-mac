@@ -926,9 +926,6 @@ struct ProfileView: View {
             // в профиле своя панель кнопок (нейтральное стекло), системная скрыта
             .toolbar(auth.user != nil ? .hidden : .visible, for: .navBar)
             .onPreferenceChange(ProfileScrollKey.self) { scrollY = $0 }
-            .onReceive(RateLimitState.shared.$resumed.dropFirst()) { _ in
-                if vm.error != nil { Task { await vm.loadFolders() } }
-            }
             .statusBarBlur(opacity: auth.user == nil ? 1 : Double(min(1, max(0, (-scrollY - 110) / 50))))
             .navigationTitle(auth.user != nil ? "" : "Профиль")
             .navigationBarTitleDisplayMode(.inline)
