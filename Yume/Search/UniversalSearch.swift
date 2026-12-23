@@ -111,11 +111,11 @@ final class UniversalSearchModel: ObservableObject {
                 if var old = out[key] {
                     old.downloaded = old.downloaded || downloaded
                     if (a.authors?.count ?? 0) > (old.anime.authors?.count ?? 0), a.slugUrl == old.anime.slugUrl {
-                        old = UniversalTitle(site: site, anime: a, local: true, downloaded: old.downloaded)
+                        old = UniversalTitle(site: site, anime: a, local: true, downloaded: old.downloaded, tags: old.tags)
                     }
                     out[key] = old
                 } else {
-                    out[key] = UniversalTitle(site: site, anime: a, local: true, downloaded: downloaded)
+                    out[key] = UniversalTitle(site: site, anime: a, local: true, downloaded: downloaded, tags: LibraryCollectionsStore.shared.personal(a.id, site: site).tags)
                 }
             }
             for a in known { insert(a, downloaded: false) }
@@ -155,7 +155,7 @@ final class UniversalSearchModel: ObservableObject {
         for title in localTitles where title.site == site { byID[title.id] = title }
         for var title in pages[site.key]?.titles ?? [] {
             if let old = byID[title.id] {
-                title.local = old.local; title.downloaded = old.downloaded
+                title.local = old.local; title.downloaded = old.downloaded; title.tags = old.tags
                 title.match = max(title.match, old.match)
             } else if let old = index[title.id] {
                 title.local = old.local; title.downloaded = old.downloaded

@@ -25,6 +25,8 @@ struct ProfileView: View {
     @State private var spin = false
     @ObservedObject private var folderStyles = FolderStyles.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var collections = LibraryCollectionsStore.shared
     /// Основной цвет обложки (или аватарки): им подкрашены фон страницы и обводка аватарки
     @State private var tint: Color?
     @State private var viewer: ProfileImageViewer.Item?
@@ -131,18 +133,18 @@ struct ProfileView: View {
             // Mac: шапка фиксированной высоты, а не 4:3 от ширины окна (иначе она занимает весь экран)
             Color.clear
                 .frame(maxWidth: .infinity)
-                .frame(height: 300)
+                .frame(height: 250)
                 .overlay(alignment: .top) {
                     GeometryReader { g in
                         let y = g.frame(in: .named("profileScroll")).minY
-                        let pull = max(0, y)
+                        let pull = reduceMotion ? 0 : max(0, y)
                         // шапка уходит ниже рамки 4:3 и растворяется длинным мягким градиентом — без видимой границы
                         let extra: CGFloat = 110
                         headerArt(u)
                             .frame(width: g.size.width, height: g.size.height + pull + extra)
                             .clipped()
                             // при прокрутке вниз картинка уезжает медленнее и слегка размывается
-                            .blur(radius: y < 0 ? min(14, -y / 14) : 0)
+                            .blur(radius: !reduceMotion && y < 0 ? min(8, -y / 20) : 0)
                             .overlay(alignment: .top) {
                                 LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
                                     .frame(height: 120)
@@ -154,7 +156,7 @@ struct ProfileView: View {
                                                          .init(color: .black.opacity(0.2), location: 0.86),
                                                          .init(color: .black.opacity(0), location: 1)],
                                                  startPoint: .top, endPoint: .bottom))
-                            .offset(y: y > 0 ? -y : -y * 0.35)
+                            .offset(y: reduceMotion ? 0 : (y > 0 ? -y : -y * 0.18))
                     }
                 }
                 .contentShape(Rectangle())
@@ -824,14 +826,46 @@ struct ProfileView: View {
             genresCard
         }
 
-        showcaseHeader("За неделю").padding(.top, 6)
+        showcaseHeader("За неделю") { AppRouter.shared.tab = MacRoute.statistics.rawValue }.padding(.top, 6)
         weekCard
 
         showcaseHeader("Достижения").padding(.top, 6)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
             ForEach(achievements(u)) { achievementCell($0) }
         }
-        Color.clear.frame(height: 90)
+        Color.clear.frame(height: 28)
+    }
+
+    private var localLibraryCard: some View {
+        cardBox {
+            HStack {
+                Text("На этом Mac").font(.title3.bold())
+                Spacer()
+                Text(LibSite.current.title).font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                Button { AppRouter.shared.openFavorites() } label: {
+                    localTile("Избранное", value: String(favStore.items.count), icon: "heart")
+                }.buttonStyle(.plain)
+                Button { AppRouter.shared.tab = MacRoute.collections.rawValue } label: {
+                    localTile("Коллекции", value: String(collections.collections(site: LibSite.current).count), icon: "folder")
+                }.buttonStyle(.plain)
+                Button { AppRouter.shared.tab = MacRoute.statistics.rawValue } label: {
+                    localTile("Активность", value: "Статистика", icon: "chart.bar.xaxis")
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func localTile(_ title: String, value: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).foregroundStyle(Theme.accent)
+            Text(value).font(.headline).monospacedDigit()
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Theme.chip, in: RoundedRectangle(cornerRadius: 12))
     }
 
     var body: some View {
@@ -844,6 +878,7 @@ struct ProfileView: View {
                             .padding(.top, -14)
 
                         VStack(spacing: 16) {
+                        localLibraryCard
                         friendsTile(userID: u.id)
 
                         if u.cover == nil && !auth.coverDebug.isEmpty {
@@ -903,22 +938,12 @@ struct ProfileView: View {
                     .frame(maxWidth: 420)
                     .padding(24)
                     .padding(.top, 40)
+                    localLibraryCard.frame(maxWidth: 980).padding(20)
                 }
             }
             .coordinateSpace(name: "profileScroll")
             .ignoresSafeArea(edges: auth.user != nil ? .top : [])
-            .background {
-                ZStack {
-                    AppBackground()
-                    if auth.user != nil, let t = tint {
-                        // вся страница слегка окрашена в цвета обложки
-                        LinearGradient(colors: [t.opacity(0.45), t.opacity(0.12), .clear],
-                                       startPoint: .top, endPoint: .bottom)
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
+            .background(AppBackground())
             .fullScreenCover(item: $viewer) { ProfileImageViewer(item: $0) }
             .macSheet(isPresented: $showLook) { NavigationStack { ProfileAppearanceView() } }
             .macSheet(item: $styleFolder) { f in FolderStyleSheet(folder: f) }

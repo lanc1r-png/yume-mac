@@ -100,6 +100,8 @@ struct NovelDetailView: View {
     @State private var reader: ReaderStart?
     @State private var showComments = false
     @State private var showBookmark = false
+    @State private var showPersonal = false
+    private let librarySite = LibSite.current
     @ObservedObject private var store = OfflineStore.current
     @ObservedObject private var dl = DownloadManager.shared
     @State private var confirmRemove = false
@@ -359,6 +361,10 @@ struct NovelDetailView: View {
                 Button { quick.toggle(vm.anime) } label: { Image(systemName: quick.contains(vm.anime) ? "pin.fill" : "pin") }
                     .help(quick.contains(vm.anime) ? "Убрать из быстрого доступа" : "В быстрый доступ")
                 Button { showBookmark = true } label: { Image(systemName: "bookmark") }
+                    .help("Закладки")
+                Button { showPersonal = true } label: { Image(systemName: "tag") }
+                    .help("Личные данные и коллекции")
+                    .accessibilityLabel("Личные данные и коллекции")
                 Button { favorites.toggle(vm.anime) } label: {
                     Image(systemName: favorites.contains(vm.anime) ? "heart.fill" : "heart")
                         .foregroundStyle(favorites.contains(vm.anime) ? Color.pink : Color.primary)
@@ -374,6 +380,9 @@ struct NovelDetailView: View {
         }
         .macSheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .macSheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
+        .sheet(isPresented: $showPersonal) {
+            LibraryTitleEditor(anime: vm.anime, site: librarySite).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+        }
         .confirmationDialog("Скачать \(estimateIdx.count) гл.?", isPresented: $showEstimate, titleVisibility: .visible) {
             Button("Скачать") { doQueue(estimateIdx) }
             Button("Отмена", role: .cancel) {}

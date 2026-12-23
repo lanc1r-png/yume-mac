@@ -45,6 +45,8 @@ struct DetailView: View {
     @State private var selected: EpisodeShort?
     @State private var showComments = false
     @State private var showBookmark = false
+    @State private var showPersonal = false
+    private let librarySite = LibSite.anime
     @ObservedObject private var progress = ProgressStore.shared
     @State private var expanded = false
     @ObservedObject private var favorites = FavoritesStore.shared
@@ -178,6 +180,10 @@ struct DetailView: View {
                 Button { quick.toggle(vm.anime) } label: { Image(systemName: quick.contains(vm.anime) ? "pin.fill" : "pin") }
                     .help(quick.contains(vm.anime) ? "Убрать из быстрого доступа" : "В быстрый доступ")
                 Button { showBookmark = true } label: { Image(systemName: "bookmark") }
+                    .help("Закладки")
+                Button { showPersonal = true } label: { Image(systemName: "tag") }
+                    .help("Личные данные и коллекции")
+                    .accessibilityLabel("Личные данные и коллекции")
                 Button { favorites.toggle(vm.anime) } label: {
                     Image(systemName: favorites.contains(vm.anime) ? "heart.fill" : "heart")
                         .foregroundStyle(favorites.contains(vm.anime) ? Color.pink : Color.primary)
@@ -193,6 +199,9 @@ struct DetailView: View {
         }
         .macSheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
         .macSheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
+        .sheet(isPresented: $showPersonal) {
+            LibraryTitleEditor(anime: vm.anime, site: librarySite).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+        }
         .fullScreenCover(item: $selected) { ep in
             PlayerScreen(episode: ep, animeTitle: vm.anime.displayTitle, anime: vm.anime, episodes: vm.episodes)
         }

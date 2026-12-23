@@ -17,3 +17,6 @@ swiftc Yume/Core/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o
 "$temp/search-tests"
 swiftc Yume/Core/CatalogFilterPolicy.swift Tests/CatalogFilterPolicyTests.swift -o "$temp/catalog-tests"
 "$temp/catalog-tests"
+
+swiftc Yume/Core/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swift -o "$temp/library-tests"
+"$temp/library-tests"

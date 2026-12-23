@@ -581,10 +581,10 @@ actor AnimelibAPI {
     }
 
     /// Сколько серий/глав у тайтла и когда вышла последняя (если сайт сообщает дату).
-    func updateInfo(slug: String?) async -> (count: Int?, date: String?) {
+    func updateInfo(slug: String?, site: LibSite = LibSite.current) async -> (count: Int?, date: String?) {
         guard let slug, !slug.isEmpty else { return (nil, nil) }
-        let path = LibSite.current.apiPath + "/" + slug
-        guard let data = try? await rawData(path), let root = J.obj(data) else { return (nil, nil) }
+        let path = site.apiPath + "/" + slug
+        guard let data = try? await rawData(path, site: site), let root = J.obj(data) else { return (nil, nil) }
         return FavUpdate.parse(root)
     }
 

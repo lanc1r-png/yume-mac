@@ -46,7 +46,11 @@ final class FavoritesStore: ObservableObject {
         let idsKey = "sitelists.ids.\(siteKey)"
         let before = Set((UserDefaults.standard.array(forKey: idsKey) as? [Int]) ?? [])
         let now = Set(list.map { $0.id })
-        var out = items.filter { !(before.contains($0.id) && !now.contains($0.id)) }
+        let library = LibraryCollectionsStore.shared
+        let localMembers = library.snapshot.collections
+            .filter { $0.site == siteKey && $0.rule == nil }
+            .reduce(into: Set<Int>()) { $0.formUnion($1.members) }
+        var out = items.filter { !(before.contains($0.id) && !now.contains($0.id) && !localMembers.contains($0.id) && library.error == nil) }
         var have = Set(out.map { $0.id })
         for a in list where have.insert(a.id).inserted { out.append(a) }
         if out.map({ $0.id }) != items.map({ $0.id }) {
@@ -59,6 +63,14 @@ final class FavoritesStore: ObservableObject {
     func clear() {
         items = []
         UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    func addIfNeeded(_ a: Anime) {
+        guard a.id > 0, !contains(a) else { return }
+        let next = [a] + items
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+        items = next
     }
 
     func toggle(_ a: Anime) {
@@ -295,17 +307,29 @@ final class FavMetaStore: ObservableObject {
            let v = try? JSONDecoder().decode([String: FavMeta].self, from: d) { items = v }
     }
 
-    static func key(_ a: Anime) -> String { "\(LibSite.current.key)-\(a.id)" }
+    static func key(_ a: Anime, site: LibSite = LibSite.current) -> String { "\(site.key)-\(a.id)" }
 
-    func status(_ a: Anime) -> ListStatus? {
-        items[Self.key(a)]?.status.flatMap { ListStatus(rawValue: $0) }
+    func status(_ a: Anime, site: LibSite = LibSite.current) -> ListStatus? {
+        items[Self.key(a, site: site)]?.status.flatMap { ListStatus(rawValue: $0) }
     }
 
-    func setStatus(_ a: Anime, _ s: ListStatus?) {
-        var m = items[Self.key(a)] ?? FavMeta()
-        m.status = s?.rawValue
-        items[Self.key(a)] = m
-        save()
+    func setStatus(_ a: Anime, _ s: ListStatus?, site: LibSite = LibSite.current) {
+        setStatusBatch([a.id], status: s, site: site)
+    }
+
+    /// Local statuses, one transaction and one notification for multiple titles.
+    func setStatusBatch(_ ids: Set<Int>, status: ListStatus?, site: LibSite) {
+        guard !ids.isEmpty else { return }
+        var all = items
+        for id in ids where id > 0 {
+            let key = "\(site.key)-\(id)"
+            var m = all[key] ?? FavMeta()
+            m.status = status?.rawValue
+            all[key] = m
+        }
+        guard let data = try? JSONEncoder().encode(all) else { return }
+        UserDefaults.standard.set(data, forKey: key)
+        items = all
     }
 
     func applySiteStatuses(_ list: [(Anime, ListStatus?)], site: String) {
@@ -354,8 +378,8 @@ final class FavMetaStore: ObservableObject {
         save()
     }
 
-    func needsCheck(_ a: Anime) -> Bool {
-        guard let c = items[Self.key(a)]?.checked else { return true }
+    func needsCheck(_ a: Anime, site: LibSite = LibSite.current) -> Bool {
+        guard let c = items[Self.key(a, site: site)]?.checked else { return true }
         return Date().timeIntervalSince(c) > 1800
     }
 
@@ -364,17 +388,17 @@ final class FavMetaStore: ObservableObject {
     }
 
     /// Применяет сразу пачку результатов: одна запись на диск и одна перерисовка вместо десятков.
-    func applyBatch(_ results: [(Anime, Int?, String?)]) {
+    func applyBatch(_ results: [(Anime, Int?, String?)], site: LibSite = LibSite.current) {
         guard !results.isEmpty else { return }
         var all = items
         for (a, count, date) in results {
-            var m = all[Self.key(a)] ?? FavMeta()
+            var m = all[Self.key(a, site: site)] ?? FavMeta()
             if m.seen == nil, let n = count { m.seen = m.count ?? n }
             if let old = m.count, let n = count, n > old { m.changed = Date() }
             if let n = count { m.count = n }
             if let d = date, let parsed = parseLibDate(d) { m.release = parsed }
             m.checked = Date()
-            all[Self.key(a)] = m
+            all[Self.key(a, site: site)] = m
         }
         items = all
         save()
@@ -541,6 +565,10 @@ enum SiteListSync {
             guard let id = J.int(d["id"]) else { return nil }
             return (id, J.str(d["name"]) ?? J.str(d["title"]) ?? "")
         }
+        guard folders.count == arr.count else {
+            lastError[site.key] = "Неполный список папок; локальные данные сохранены."
+            return
+        }
         var titles: [Anime] = []
         var status: [Int: ListStatus] = [:]
         var seenAll = Set<Int>()
@@ -560,8 +588,17 @@ enum SiteListSync {
                 catch { fail(error); return }
                 guard let r = J.obj(d) as? [String: Any],
                       let list = r["data"] as? [[String: Any]] else { fail(nil); return }
-                let got = list.compactMap { ProfileViewModel.anime(from: $0) }.filter { seen.insert($0.id).inserted }
-                if got.isEmpty { break }
+                if list.isEmpty { break }
+                let decoded = list.compactMap { ProfileViewModel.anime(from: $0) }
+                guard decoded.count == list.count else {
+                    lastError[site.key] = "Неполный ответ списка; локальные данные сохранены."
+                    return
+                }
+                let got = decoded.filter { seen.insert($0.id).inserted }
+                guard !got.isEmpty else {
+                    lastError[site.key] = "Сайт повторил страницу; локальные данные сохранены."
+                    return
+                }
                 for a in got {
                     if seenAll.insert(a.id).inserted { titles.append(a) }
                     if let st { status[a.id] = st }
@@ -569,9 +606,13 @@ enum SiteListSync {
                 }
                 page += 1
             }
+            guard page <= 40 else {
+                lastError[site.key] = "Достигнут предел страниц; локальные данные сохранены."
+                return
+            }
             if st == nil { custom.append(.init(id: fid, name: name, ids: members)) }
         }
-        guard !folders.isEmpty else { return }
+        guard !folders.isEmpty, auth.token == t, auth.user?.id == uid else { return }
         FavoritesStore.store(for: site).mergeFromSite(titles, siteKey: site.key)
         FavMetaStore.shared.applySiteStatuses(titles.map { ($0, status[$0.id]) }, site: site.key)
         SiteFolders.shared.set(custom, site: site.key)
@@ -585,40 +626,41 @@ enum SiteListSync {
 enum FavUpdater {
     static func refresh(_ list: [Anime], force: Bool) async {
         let meta = FavMetaStore.shared
-        let site = LibSite.current.key
+        let site = LibSite.current
         // только то, что читаешь (и добавленное без статуса): «В планах», «Брошено», «Прочитано» не проверяем
         let todo = list.filter { a in
-            let st = meta.status(a)
-            return (st == nil || st == .active) && (force || meta.needsCheck(a))
+            let st = meta.status(a, site: site)
+            return (st == nil || st == .active) && (force || meta.needsCheck(a, site: site))
         }.prefix(80).map { $0 }
         var results: [(Anime, Int?, String?)] = []
         var i = 0
-        while i < todo.count {
+        while i < todo.count && !Task.isCancelled {
             let chunk = Array(todo[i..<min(i + 4, todo.count)])
             await withTaskGroup(of: (Anime, Int?, String?).self) { group in
                 for a in chunk {
                     group.addTask {
-                        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl) }
+                        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl, site: site) }
                         return (a, r.count, r.date)
                     }
                 }
                 var got: [(Anime, Int?, String?)] = []
                 for await r in group { got.append(r) }
-                if LibSite.current.key == site { results += got }
+                if !Task.isCancelled { results += got }
             }
             i += 4
             // Записываем пачками по 20 тайтлов: прогресс не теряется, а экран перерисовывается редко.
             if results.count >= 20 || i >= todo.count {
-                if LibSite.current.key == site { meta.applyBatch(results) }
+                if !Task.isCancelled { meta.applyBatch(results, site: site) }
                 results.removeAll()
             }
         }
     }
 
     static func refreshIfDue() async {
-        let last = UserDefaults.standard.object(forKey: "new.lastRun") as? Date ?? .distantPast
+        let key = "new.lastRun.\(LibSite.current.key)"
+        let last = UserDefaults.standard.object(forKey: key) as? Date ?? .distantPast
         guard Date().timeIntervalSince(last) > 3600 else { return }
-        UserDefaults.standard.set(Date(), forKey: "new.lastRun")
+        UserDefaults.standard.set(Date(), forKey: key)
         await refresh(FavoritesStore.current.items, force: false)
     }
 }
@@ -866,6 +908,14 @@ struct FavoritesView: View {
     @ObservedObject private var meta = FavMetaStore.shared
     @ObservedObject private var history: HistoryStore = HistoryStore.current
     @ObservedObject private var readStore = ReadStore.shared
+    @ObservedObject private var personalStore = LibraryCollectionsStore.shared
+    @State private var personalEditor: Anime?
+    @State private var query = ""
+    @State private var unassigned = false
+    @State private var lastFavoritesRequest = 0
+    @AppStorage("fav.layout") private var layout = "grid"
+    @Environment(\.yumeAccentHex) private var accentHex
+    private let site = LibSite.current
     @AppStorage("fav.sort") private var sortRaw = FavSort.added.rawValue
     @State private var filter: ListStatus?
     /// Своя папка сайта («Любимые»…) — вместо статуса
@@ -882,7 +932,10 @@ struct FavoritesView: View {
     @State private var namesTick = 0
     private let book = LibSite.current.isBook
     @AppStorage("catalog.cardSize") private var cardSize = 150.0
-    private var columns: [GridItem] { [GridItem(.adaptive(minimum: cardSize), spacing: 16, alignment: .top)] }
+    private var columns: [GridItem] {
+        let size = min(max(cardSize, 110), 300)
+        return [GridItem(.adaptive(minimum: size, maximum: size + 72), spacing: 16, alignment: .top)]
+    }
 
     private var sort: FavSort { FavSort(rawValue: sortRaw) ?? .added }
 
@@ -891,8 +944,18 @@ struct FavoritesView: View {
     }
 
     private var visible: [Anime] {
-        var list = favorites.items
-        if let f = filter { list = list.filter { meta.status($0) == f } }
+        var seen = Set<Int>()
+        var list = favorites.items.filter { seen.insert($0.id).inserted }
+        if let f = filter { list = list.filter { meta.status($0, site: site) == f } }
+        if unassigned { list = list.filter { meta.status($0, site: site) == nil } }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !term.isEmpty {
+            list = list.filter { a in
+                let texts = [a.displayTitle, a.name, a.engName].compactMap { $0 } + (a.otherNames ?? [])
+                    + personalStore.personal(a.id, site: site).tags
+                return texts.contains { $0.localizedStandardContains(term) }
+            }
+        }
         if let fid = folderFilter, let folder = siteFolders.current.first(where: { $0.id == fid }) {
             let ids = Set(folder.ids)
             list = list.filter { ids.contains($0.id) }
@@ -917,15 +980,15 @@ struct FavoritesView: View {
             HStack(spacing: 6) {
                 // цветная точка статуса
                 if let dot {
-                    Circle().fill(on ? Color.white : dot).frame(width: 8, height: 8)
+                    Circle().fill(on ? (AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white) : dot).frame(width: 8, height: 8)
                 }
                 Text("\(title) \(count)")
             }
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(on ? Theme.accent : Theme.chip, in: Capsule())
-            .foregroundStyle(on ? Color.white : Color.primary)
+            .background(on ? Color(hex: accentHex) : Theme.chip, in: Capsule())
+            .foregroundStyle(on ? (AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white) : Color.primary)
         }
         .buttonStyle(.pressable)
     }
@@ -934,12 +997,12 @@ struct FavoritesView: View {
         // на Mac чипы переносятся на следующую строку, а не прячутся за край окна
         FlowLayout(spacing: 8) {
             Group {
-                chip("Все", favorites.items.count, filter == nil && folderFilter == nil) { filter = nil; folderFilter = nil }
-                // пустые списки не показываем (кроме выбранного)
-                ForEach(ListStatus.allCases.filter { st in filter == st || favorites.items.contains { meta.status($0) == st } }, id: \.self) { st in
+                chip("Все", favorites.items.count, filter == nil && folderFilter == nil && !unassigned) { filter = nil; folderFilter = nil; unassigned = false }
+                ForEach(ListStatus.allCases, id: \.self) { st in
                     chip(st.title(book: book), favorites.items.filter { meta.status($0) == st }.count, filter == st, dot: st.color) {
                         filter = st
                         folderFilter = nil
+                        unassigned = false
                     }
                     .contextMenu {
                         Button {
@@ -954,6 +1017,9 @@ struct FavoritesView: View {
                         }
                     }
                 }
+                chip("Без статуса", favorites.items.filter { meta.status($0, site: site) == nil }.count, unassigned) {
+                    unassigned = true; filter = nil; folderFilter = nil
+                }
                 // свои папки с сайта — после статусов
                 ForEach(siteFolders.current.filter { !$0.ids.isEmpty || folderFilter == $0.id }) { f in
                     let have = Set(favorites.items.map { $0.id })
@@ -961,6 +1027,7 @@ struct FavoritesView: View {
                          dot: folderStyles.style(f.id)?.color ?? (f.name.lowercased().contains("любим") ? Color(red: 1, green: 0.42, blue: 0.62) : Theme.accent)) {
                         folderFilter = f.id
                         filter = nil
+                        unassigned = false
                     }
                 }
             }
@@ -970,19 +1037,23 @@ struct FavoritesView: View {
 
     /// Пришли из профиля по нажатию на плитку списка
     private func applyPending() {
-        if favRouter.pendingFavStatus != nil || favRouter.pendingFavFolder != nil {
-            filter = favRouter.pendingFavStatus
-            folderFilter = favRouter.pendingFavFolder
-            favRouter.pendingFavStatus = nil
-            favRouter.pendingFavFolder = nil
-        }
+        guard lastFavoritesRequest != favRouter.favoritesRequestID else { return }
+        lastFavoritesRequest = favRouter.favoritesRequestID
+        filter = favRouter.pendingFavStatus
+        folderFilter = favRouter.pendingFavFolder
+        unassigned = false
+        query = ""
+        favRouter.pendingFavStatus = nil
+        favRouter.pendingFavFolder = nil
     }
 
     private func refresh(force: Bool) async {
+        guard !refreshing else { return }
         refreshing = true
+        defer { refreshing = false }
         await SiteListSync.syncIfDue(force: force)
+        guard LibSite.current == site, !Task.isCancelled else { return }
         await FavUpdater.refresh(favorites.items, force: force)
-        refreshing = false
     }
 
     /// Где остановился: последняя открытая глава/серия, иначе сколько всего вышло
@@ -995,7 +1066,8 @@ struct FavoritesView: View {
     /// Прочитано глав из вышедших (для манги и ранобэ)
     private func cardProgress(_ a: Anime) -> Double? {
         guard book, let total = meta.items[FavMetaStore.key(a)]?.count, total > 0 else { return nil }
-        let done = readStore.read[String(a.readKey)]?.count ?? 0
+        let done = LibraryCollectionPolicy.readKey(site: site.key, title: a.id)
+            .flatMap { readStore.read[String($0)]?.count } ?? 0
         return done > 0 ? Double(done) / Double(total) : nil
     }
 
@@ -1009,23 +1081,51 @@ struct FavoritesView: View {
 
     /// Шапка как в «Каталоге»: заголовок слева, кнопки на той же строке
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("Избранное").font(.largeTitle.bold())
-            Spacer()
-            Button { showNew = true } label: {
-                headerButton(meta.totalNew(favorites.items) > 0 ? "bell.badge.fill" : "bell")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Избранное").font(.title2.bold())
+                Spacer()
+                Button { showNew = true } label: { headerButton(meta.totalNew(favorites.items) > 0 ? "bell.badge.fill" : "bell") }
+                    .buttonStyle(.pressable).help("Новое в избранном").accessibilityLabel("Новое в избранном")
+                Button { Task { await refresh(force: true) } } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(refreshing).help("Обновить избранное").accessibilityLabel("Обновить избранное")
+                Button { favRouter.tab = MacRoute.collections.rawValue } label: { SwiftUI.Label("Коллекции", systemImage: "folder") }
             }
-            .buttonStyle(.pressable)
-            Menu {
-                Picker("Сортировка", selection: $sortRaw) {
-                    ForEach(FavSort.allCases, id: \.rawValue) { o in
-                        Text(o.title).tag(o.rawValue)
-                    }
-                }
-            } label: { headerButton("arrow.up.arrow.down") }
+            ViewThatFits(in: .horizontal) {
+                HStack { searchField; Spacer(minLength: 8); displayControls }
+                VStack(alignment: .leading, spacing: 8) { searchField; displayControls }
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var searchField: some View {
+        TextField("Поиск по избранному и тегам", text: $query).textFieldStyle(.roundedBorder)
+            .frame(minWidth: 170, maxWidth: 420)
+    }
+
+    private var displayControls: some View {
+        HStack(spacing: 10) {
+            Picker("Сортировка", selection: $sortRaw) {
+                ForEach(FavSort.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+            }.labelsHidden().pickerStyle(.menu).fixedSize()
+            Picker("Вид", selection: $layout) {
+                Image(systemName: "square.grid.2x2").tag("grid").accessibilityLabel("Сетка")
+                Image(systemName: "list.bullet").tag("list").accessibilityLabel("Список")
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 84)
+        }
+    }
+
+    @ViewBuilder private func titleMenu(_ anime: Anime) -> some View {
+        Button("Личные данные и коллекции") { personalEditor = anime }
+        Menu("Статус") {
+            ForEach(ListStatus.allCases, id: \.self) { status in
+                Button(status.title(book: book)) { meta.setStatus(anime, status, site: site) }
+            }
+            Button("Без статуса") { meta.setStatus(anime, nil, site: site) }
+        }
+        Button("Продолжить") { continueAnime = anime; pushContinue = true }
     }
 
     @ViewBuilder
@@ -1041,12 +1141,14 @@ struct FavoritesView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            VStack(spacing: 0) {
+                header
+                if !favorites.items.isEmpty { chips.padding(.bottom, 10) }
+                Divider()
+                ScrollView {
                 VStack(spacing: 12) {
-                    header
-                    if !favorites.items.isEmpty { chips }
                     if let e = SiteListSync.lastError[LibSite.current.key], !refreshing {
-                        Label("Списки с сайта не подтянулись: \(e). Потяни вниз, чтобы повторить.", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
+                        Label("Списки с сайта не подтянулись: \(e). Нажмите «Обновить», чтобы повторить.", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
                             .font(.caption).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 18)
@@ -1067,36 +1169,48 @@ struct FavoritesView: View {
                         }
                         .padding(.top, 100)
                     } else if visible.isEmpty {
-                        Text("В этом списке пока пусто.\nНажми значок ярлыка на обложке, чтобы задать статус.")
+                        Text("Нет совпадений. Измените запрос или выберите другой статус.")
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.top, 60)
                     }
-                    LazyVGrid(columns: columns, spacing: 18) {
-                        ForEach(visible) { anime in
-                            FavCard(anime: anime, status: meta.status(anime), book: book, newCount: meta.newCount(anime),
-                                    subtitle: cardSubtitle(anime), progress: cardProgress(anime),
-                                    onStatus: { st in
-                                        meta.setStatus(anime, st)
-                                        Haptics.select()
-                                    },
-                                    onContinue: {
-                                        Haptics.tap()
-                                        continueAnime = anime
-                                        pushContinue = true
-                                    })
+                    if layout == "list" {
+                        LazyVStack(spacing: 8) {
+                            ForEach(visible) { anime in
+                                TitleLink(anime: anime) {
+                                    LibraryResultRow(anime: anime, site: site, personal: personalStore.personal(anime.id, site: site), status: meta.status(anime, site: site))
+                                        .padding(8)
+                                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu { titleMenu(anime) }
+                            }
                         }
+                        .padding(.horizontal, 16)
+                    } else {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                            ForEach(visible) { anime in
+                                FavCard(anime: anime, status: meta.status(anime, site: site), book: book, newCount: meta.newCount(anime),
+                                        subtitle: cardSubtitle(anime), progress: cardProgress(anime),
+                                        onStatus: { st in meta.setStatus(anime, st, site: site); Haptics.select() },
+                                        onContinue: { continueAnime = anime; pushContinue = true })
+                                    .contextMenu { titleMenu(anime) }
+                            }
+                        }
+                        .padding(.horizontal, 16)
                     }
-                    .padding(.horizontal, 14)
-                    Color.clear.frame(height: 110)
+                    Color.clear.frame(height: 24)
                 }
-                .padding(.top, 6)
+                .padding(.top, 10)
+                }
             }
             .refreshable { await refresh(force: true) }
-            .statusBarBlur()
             .task { await refresh(force: false) }
             .onAppear { applyPending() }
-            .onChange(of: favRouter.tab) { _, _ in applyPending() }
+            .onChange(of: favRouter.favoritesRequestID) { _, _ in applyPending() }
+            .sheet(item: $personalEditor) { anime in
+                LibraryTitleEditor(anime: anime, site: site).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+            }
             .background(AppBackground())
             .alert("Название папки", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Название", text: $renameText)
