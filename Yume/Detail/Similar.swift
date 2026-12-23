@@ -108,8 +108,8 @@ struct TitleActionsRow: View {
                 if isAdapt {
                     // экранизация живёт на сайте аниме: переключаем платформу и открываем её сразу по ссылке,
                     // а не поиском в каталоге (там 18+ тайтлы могут не находиться)
-                    AppRouter.shared.pendingTitle = a
                     UserDefaults.standard.set("anime", forKey: "set.platform")
+                    AppRouter.shared.pendingTitle = a
                     AppRouter.shared.toast = "Платформа: Аниме"
                     return
                 }

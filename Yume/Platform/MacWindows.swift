@@ -43,7 +43,7 @@ final class HostWindow: NSObject, NSWindowDelegate {
         let root = AnyView(
             content
                 .environment(\.hostDismiss, HostDismiss { [weak self] in self?.close() })
-                .tint(Theme.accent)
+                .macAppearance()
         )
         let hc = NSHostingController(rootView: root)
         hc.sizingOptions = []

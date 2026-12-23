@@ -56,6 +56,7 @@ struct SettingsView: View {
     @AppStorage("set.autoNext") private var autoNext = true
     @AppStorage("set.kodikDirect") private var kodikDirect = true
     @AppStorage("set.theme") private var appTheme = "system"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("set.platform") private var platform = "anime"
     @AppStorage("set.haptics") private var haptics = true
     @AppStorage("set.keepAwake") private var keepAwake = true
@@ -110,20 +111,15 @@ struct SettingsView: View {
         ("Фиолетовый", "A87AFF"), ("Розовый", "FF6FA8"), ("Синий", "4F9DFF"),
         ("Бирюзовый", "2EC4B6"), ("Зелёный", "5BD16A"), ("Оранжевый", "FF9F43"), ("Красный", "FF5A5F")
     ]
-    private let platforms: [(String, String, String, Bool)] = [
-        ("anime", "Аниме", "AnimeLib", true),
-        ("ranobe", "Ранобэ", "RanobeLib", true),
-        ("manga", "Манга", "MangaLib", true),
-        ("hentai", "Хентай", "HentaiLib", true),
-        ("kino", "Кино", "Kinomig", true)
-    ]
+    private let platforms: [(String, String, String, Bool)] = MacPlatform.allCases.map {
+        ($0.rawValue, $0.title, $0.siteName, true)
+    }
 
     private func platformIcon(_ id: String) -> String {
         switch id {
         case "ranobe": return "text.book.closed.fill"
         case "manga": return "books.vertical.fill"
         case "hentai": return "flame.fill"
-        case "kino": return "film.stack.fill"
         default: return "play.rectangle.fill"
         }
     }
@@ -133,7 +129,6 @@ struct SettingsView: View {
         case "ranobe": return "Ранобэ: читалка с темами и шрифтами, скачивание глав для чтения без сети."
         case "manga": return "Манга: страницы или лента, комментарии к главам, прогресс чтения."
         case "hentai": return "HentaiLib (18+): та же читалка, что у манги; избранное и история отдельные."
-        case "kino": return "Кино: фильмы, сериалы, мультфильмы и аниме с kinomig.tv — родной плеер без рекламы, выбор озвучки, своё избранное."
         default: return "Аниме: плеер с озвучкой и субтитрами, комментарии к сериям, автопереход."
         }
     }
@@ -143,7 +138,7 @@ struct SettingsView: View {
         Haptics.bump()
         let name = platforms.first { $0.0 == id }?.1 ?? ""
         AppRouter.shared.toast = "Платформа: \(name)"
-        withAnimation(.easeInOut(duration: 0.3)) { platform = id }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { platform = id }
     }
 
     private func card<Content: View>(_ title: String, icon: String = "gearshape.fill", tint: Color = Theme.accent,
@@ -664,7 +659,7 @@ struct SettingsView: View {
 
     private var versionFooter: some View {
         let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        let host = platform == "kino" ? "kinomig.tv" : (URL(string: LibSite.current.origin)?.host ?? "animelib.org")
+        let host = URL(string: LibSite.current.origin)?.host ?? "animelib.org"
         return VStack(spacing: 2) {
             Text("Yume \(v)").font(.footnote.weight(.semibold))
             Text("Данные: \(host) · неофициальное приложение")
@@ -694,7 +689,7 @@ struct SettingsView: View {
                     if platform == "ranobe" { ranobeBlock }
                     if platform == "manga" || platform == "hentai" { mangaBlock }
                     // каждый раздел — только там, где он работает
-                    if platform == "anime" || platform == "kino" { playbackBlock } else { downloadsBlock }
+                    if platform == "anime" { playbackBlock } else { downloadsBlock }
                     dataBlock
                     profileLookBlock
                     backupBlock

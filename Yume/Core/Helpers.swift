@@ -50,13 +50,14 @@ struct PressableStyle: ButtonStyle {
 struct PressableBody: View {
     let configuration: PressableStyle.Configuration
     @State private var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.85 : (hover ? 0.92 : 1))
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.15), value: hover)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hover)
             .onHover { h in
                 hover = h
                 if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }

@@ -17,14 +17,12 @@ import AppKit
 // MARK: - Тема и общие элементы дизайна
 
 enum Theme {
-    static let defaultAccentHex = "A87AFF"
+    static let defaultAccentHex = AccentContrast.defaultHex
     /// Акцентный цвет берётся из настроек и меняется на лету.
     private static var cachedHex = ""
+    private static var cachedRawHex: String?
     private static var cachedColor = Color(hex: defaultAccentHex)
     private static var cachedSecondary = Color(hex: defaultAccentHex)
-    private static var dirty = true
-    private static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
-        forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in Theme.dirty = true }
 
     /// Второй цвет фона: тот же акцент, сдвинутый по оттенку. Меняется вместе с акцентом.
     private static func shifted(_ hex: String) -> Color {
@@ -34,10 +32,11 @@ enum Theme {
     }
 
     private static func refresh() {
-        _ = observer
-        guard dirty else { return }
-        dirty = false
-        let hex = UserDefaults.standard.string(forKey: "accent.hex") ?? defaultAccentHex
+        // Compare the stored value too: a view can update before didChange is delivered.
+        let raw = UserDefaults.standard.string(forKey: "accent.hex") ?? defaultAccentHex
+        guard raw != cachedRawHex else { return }
+        cachedRawHex = raw
+        let hex = AccentContrast.normalized(raw)
         if hex != cachedHex {
             cachedHex = hex
             cachedColor = Color(hex: hex)
@@ -61,11 +60,10 @@ enum Theme {
     /// «Серый с оттенком акцента» — для неактивных иконок и подписей
     private(set) static var mutedUI: UIColor = .secondaryLabel
 
-    /// Палитра из акцента: светлый фон — белый с 5% акцента, тёмный — почти чёрный с оттенком акцента,
-    /// плашки и чипы в светлой теме — с лёгким оттенком акцента вместо серого.
+    /// Нейтральная основа, лёгкий оттенок акцента в плашках.
     private static func rebuildPalette(_ acc: UIColor) {
-        let lightBase = mix(.white, acc, 0.05)
-        let darkBase = mix(UIColor(red: 0.04, green: 0.035, blue: 0.06, alpha: 1), acc, 0.07)
+        let lightBase = mix(UIColor(white: 0.97, alpha: 1), acc, 0.015)
+        let darkBase = mix(UIColor(white: 0.105, alpha: 1), acc, 0.025)
         cachedBase = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? darkBase : lightBase })
         let lightCard = acc.withAlphaComponent(0.07)
         cachedCard = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : lightCard })
@@ -151,55 +149,29 @@ extension Color {
 
 struct AppBackground: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.yumeAccentHex) private var accentHex
 
     var body: some View {
         let dark = scheme == .dark
         ZStack {
-            // светлая: белый с 5% акцента; тёмная: почти чёрный с оттенком акцента (не чистый чёрный)
-            Theme.base
-            // мягкое пятно акцента слева сверху
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.32 : 0.16), .clear],
-                           center: UnitPoint(x: 0.05, y: 0.0), startRadius: 10, endRadius: 380)
-            // соседний оттенок справа
-            RadialGradient(colors: [Theme.accent2.opacity(dark ? 0.22 : 0.13), .clear],
-                           center: UnitPoint(x: 1.0, y: 0.18), startRadius: 10, endRadius: 340)
-            // слабое свечение у таб-бара, чтобы стеклу было что преломлять
-            RadialGradient(colors: [Theme.accent.opacity(dark ? 0.16 : 0.07), .clear],
-                           center: UnitPoint(x: 0.5, y: 1.02), startRadius: 10, endRadius: 300)
-            // зерно 2–3%: убирает полосы на плавных переходах
-            Image(uiImage: Grain.tile)
-                .resizable(resizingMode: .tile)
-                .opacity(dark ? 0.10 : 0.08)
-                .blendMode(.softLight)
-                .allowsHitTesting(false)
+            // Keep the content canvas neutral. Covers belong to title headers.
+            Color(white: dark ? 0.105 : 0.97)
+            if contrast != .increased {
+                RadialGradient(colors: [Color(hex: accentHex).opacity(dark ? 0.075 : 0.045), .clear],
+                               center: .topLeading, startRadius: 0, endRadius: 340)
+            }
         }
         .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
-}
-
-/// Маленькая текстура шума, генерируется один раз.
-enum Grain {
-    static let tile: UIImage = {
-        let n = 96
-        var px = [UInt8](repeating: 0, count: n * n * 4)
-        var seed: UInt32 = 0x9E3779B9
-        for i in 0..<(n * n) {
-            seed = seed &* 1664525 &+ 1013904223
-            let v = UInt8(truncatingIfNeeded: seed >> 24)
-            px[i * 4] = v; px[i * 4 + 1] = v; px[i * 4 + 2] = v; px[i * 4 + 3] = 255
-        }
-        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let cg = ctx.makeImage() else { return UIImage() }
-        return UIImage(cgImage: cg, scale: 2, orientation: .up)
-    }()
 }
 
 struct Chip: View {
     let title: String
     let selected: Bool
     let action: () -> Void
+    @Environment(\.yumeAccentHex) private var accentHex
 
     var body: some View {
         Button { Haptics.select(); action() } label: {
@@ -207,10 +179,11 @@ struct Chip: View {
                 .font(.subheadline)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-                .background(selected ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Theme.chip), in: Capsule())
+                .foregroundStyle(selected ? (AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white) : Color.primary)
+                .background(selected ? AnyShapeStyle(Color(hex: accentHex)) : AnyShapeStyle(Theme.chip), in: Capsule())
         }
         .buttonStyle(.pressable)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -283,17 +256,16 @@ struct PrimaryActionButton: View {
     let icon: String
     let title: String
     let action: () -> Void
+    @Environment(\.yumeAccentHex) private var accentHex
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.headline)
                 Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white)
             .frame(maxWidth: Metrics.actionWidth, minHeight: Metrics.actionHeight)
-            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing),
-                        in: Capsule())
-            .shadow(color: Theme.accent.opacity(0.45), radius: 14, y: 6)
+            .background(Color(hex: accentHex), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.pressable)
         .frame(maxWidth: .infinity, alignment: .leading)

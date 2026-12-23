@@ -20,6 +20,7 @@ final class AppRouter: ObservableObject {
     static let shared = AppRouter()
     @Published var tab = UserDefaults.standard.integer(forKey: "debug.tab")
     @Published var pendingQuery: String?
+    @Published private(set) var catalogRequestID = 0
     @Published var pendingSort: CatalogFilter.SortOption?
     @Published var pendingGenres: Set<Int>?
     @Published var pendingTags: Set<Int>?
@@ -43,12 +44,16 @@ final class AppRouter: ObservableObject {
         pendingGenres = genre.map { [$0] } ?? []
         pendingTags = tag.map { [$0] } ?? []
         tab = 1
+        catalogRequestID &+= 1
     }
 
     func openCatalog(query: String = "", sort: CatalogFilter.SortOption? = nil) {
         pendingQuery = query
         pendingSort = sort ?? .views
+        pendingGenres = nil
+        pendingTags = nil
         tab = 1
+        catalogRequestID &+= 1
     }
 }
 

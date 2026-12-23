@@ -240,6 +240,17 @@ struct CatalogView: View {
     @AppStorage("catalog.cardSize") private var cardSize = 150.0
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: cardSize), spacing: 16, alignment: .top)] }
 
+    private func applyPendingCatalogRequest() {
+        var changed = false
+        if let q = router.pendingQuery { vm.filter.query = q; router.pendingQuery = nil; changed = true }
+        if let so = router.pendingSort { vm.filter.sortBy = so; router.pendingSort = nil; changed = true }
+        if let g = router.pendingGenres, let t = router.pendingTags {
+            vm.filter.genres = g; vm.filter.tags = t; vm.filter.types = []; vm.filter.statuses = []
+            router.pendingGenres = nil; router.pendingTags = nil; changed = true
+        }
+        if changed { Task { await vm.reload() } }
+    }
+
     private func roll() {
         guard !rolling else { return }
         rolling = true
@@ -420,16 +431,8 @@ struct CatalogView: View {
                 if Task.isCancelled || vm.filter.query == vm.loadedQuery { return }
                 await vm.reload()
             }
-            .onAppear {
-                var changed = false
-                if let q = router.pendingQuery { vm.filter.query = q; router.pendingQuery = nil; changed = true }
-                if let so = router.pendingSort { vm.filter.sortBy = so; router.pendingSort = nil; changed = true }
-                if let g = router.pendingGenres, let t = router.pendingTags {
-                    vm.filter.genres = g; vm.filter.tags = t; vm.filter.types = []; vm.filter.statuses = []
-                    router.pendingGenres = nil; router.pendingTags = nil; changed = true
-                }
-                if changed { Task { await vm.reload() } }
-            }
+            .onAppear { applyPendingCatalogRequest() }
+            .onChange(of: router.catalogRequestID) { _, _ in applyPendingCatalogRequest() }
         }
     }
 }

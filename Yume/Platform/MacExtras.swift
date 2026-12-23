@@ -5,12 +5,13 @@ import AppKit
 struct MacHover: ViewModifier {
     var scale: CGFloat = 1.03
     @State private var on = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(on ? scale : 1)
+            .scaleEffect(on && !reduceMotion ? scale : 1)
             .shadow(color: .black.opacity(on ? 0.35 : 0), radius: on ? 12 : 0, y: on ? 6 : 0)
-            .animation(.easeOut(duration: 0.15), value: on)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: on)
             .onHover { on = $0 }
     }
 }
@@ -42,6 +43,7 @@ struct HScroll<Content: View>: View {
     private let content: () -> Content
     @StateObject private var holder = RailHolder()
     @State private var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
 
@@ -53,7 +55,7 @@ struct HScroll<Content: View>: View {
         let maxX = max(0, docW - clip.bounds.width)
         let x = min(max(0, clip.bounds.origin.x + dir * step), maxX)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.3
+            ctx.duration = reduceMotion ? 0 : 0.3
             clip.animator().setBoundsOrigin(NSPoint(x: x, y: clip.bounds.origin.y))
         }
         sv.reflectScrolledClipView(clip)
@@ -64,11 +66,12 @@ struct HScroll<Content: View>: View {
             Image(systemName: name)
                 .font(.system(size: 15, weight: .bold))
                 .frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
+                .glassShape(Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.2), lineWidth: 0.6))
                 .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(dir < 0 ? "Прокрутить влево" : "Прокрутить вправо")
         .padding(.horizontal, 10)
     }
 
@@ -83,7 +86,7 @@ struct HScroll<Content: View>: View {
             if hover { arrow("chevron.right", 1).transition(.opacity) }
         }
         .onHover { hover = $0 }
-        .animation(.easeOut(duration: 0.15), value: hover)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hover)
     }
 }
 
