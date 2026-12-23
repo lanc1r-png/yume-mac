@@ -16,9 +16,11 @@ import AppKit
 
 // MARK: - Резервная копия (прогресс, избранное, история, настройки)
 enum BackupManager {
+    // Root may autosave in a background task while settings imports a backup.
+    private static let lock = NSRecursiveLock()
     private static let prefixes = ["favorites", "history", "progress", "read", "search.", "set.",
                                    "accent.", "reader.", "manga.", "novel.", "off.",
-                                   "activity", "bookmarks", "highlights", "favmeta", "fav.", "friends", "profile."]
+                                   "activity", "bookmarks", "highlights", "favmeta", "fav.", "friends", "profile.", "quick."]
 
     private static func allowed(_ key: String) -> Bool {
         if key.hasPrefix("friends.cache") { return false }   // кэш, подтянется заново
@@ -53,43 +55,41 @@ enum BackupManager {
     private static var frozen = false
 
     private static func fileDate(_ d: Data) -> Date? {
-        guard let root = (try? PropertyListSerialization.propertyList(from: d, format: nil)) as? [String: Any],
-              (root["app"] as? String) == "Yume" else { return nil }
-        return root["date"] as? Date
+        BackupFormatPolicy.decode(d)?.date
     }
 
     /// Дата копии в папке приложения, если её положил пользователь (а не записало само приложение).
     static func externalCopyDate() -> Date? {
+        lock.lock(); defer { lock.unlock() }
         // Быстрая проверка без чтения файла: если файла нет или он ровно тот, что записали мы сами, читать нечего.
         guard let m = fileMTime() else { return nil }
         if let mine = UserDefaults.standard.object(forKey: mineMTimeKey) as? Double, abs(m - mine) < 0.001 { return nil }
         guard let d = try? Data(contentsOf: autoURL), !d.isEmpty, let fd = fileDate(d) else { return nil }
-        if let m = UserDefaults.standard.object(forKey: mineKey) as? Date, abs(m.timeIntervalSince(fd)) < 1.5 { return nil }
         return fd
     }
 
     /// «Не нужно»: считаем лежащую копию своей, дальше она будет обычно обновляться.
     static func acceptExternal() {
+        lock.lock(); defer { lock.unlock() }
         if let d = try? Data(contentsOf: autoURL), let fd = fileDate(d) {
             UserDefaults.standard.set(fd, forKey: mineKey)
             if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
         }
     }
 
-    /// Вызывается до создания хранилищ: тихо подхватывает копию, которую положили в папку приложения.
-    @discardableResult
-    static func restoreOnLaunch() -> Bool {
-        UserDefaults.standard.removeObject(forKey: "backup.folder.bookmark")
-        guard externalCopyDate() != nil, let d = try? Data(contentsOf: autoURL), restore(d) != nil else { return false }
-        acceptExternal()
-        frozen = false
-        return true
-    }
-
     /// Пишет копию в папку приложения. Если там лежит чужая (новая) копия, не затирает её.
     @discardableResult
     static func writeAuto() -> URL? {
+        lock.lock(); defer { lock.unlock() }
         if frozen || externalCopyDate() != nil { return nil }
+        // A corrupt or newer unrecognized external file must not be overwritten either.
+        if FileManager.default.fileExists(atPath: autoURL.path) {
+            guard let m = fileMTime() else { return nil }
+            if (UserDefaults.standard.object(forKey: mineMTimeKey) as? Double) != m {
+                // A file not written/accepted by this installation is not ours to overwrite.
+                return nil
+            }
+        }
         let stamp = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         guard let d = data(date: stamp) else { return nil }
         do {
@@ -105,7 +105,9 @@ enum BackupManager {
     /// Файл для кнопки «Отправить»: свежая копия или та, что уже лежит.
     static func shareURL() -> URL? {
         if let u = writeAuto() { return u }
-        return FileManager.default.fileExists(atPath: autoURL.path) ? autoURL : nil
+        guard let existing = try? Data(contentsOf: autoURL),
+              BackupFormatPolicy.decode(existing) != nil else { return nil }
+        return autoURL
     }
 
     static var lastAuto: Date? {
@@ -123,15 +125,19 @@ enum BackupManager {
 
     /// Возвращает число восстановленных записей.
     static func restore(_ data: Data) -> Int? {
-        guard let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              (root["app"] as? String) == "Yume",
-              let defs = root["defaults"] as? [String: Any] else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard !frozen, let envelope = BackupFormatPolicy.decode(data),
+              let checkpoint = self.data() else { return nil }
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Yume/Backups", isDirectory: true)
+        // If the safety copy cannot be written (e.g. disk full), leave the current data intact.
+        guard (try? BackupFormatPolicy.makeCheckpoint(checkpoint, in: folder)) != nil else { return nil }
         var n = 0
-        for (k, v) in defs where allowed(k) {
+        for (k, v) in envelope.defaults where allowed(k) {
             UserDefaults.standard.set(v, forKey: k)
             n += 1
         }
-        if let files = root["files"] as? [String: Data] { ProfileLook.restoreFiles(files) }
+        ProfileLook.restoreFiles(envelope.files)
         UserDefaults.standard.synchronize()
         frozen = true
         return n

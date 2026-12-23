@@ -31,6 +31,8 @@ struct RootView: View {
             BackupManager.acceptExternal()
             Haptics.success()
             showDone = true
+        } else {
+            AppRouter.shared.toast = "Копия не восстановлена. Проверьте формат и свободное место."
         }
     }
 
@@ -60,7 +62,12 @@ struct RootView: View {
         }
         .task {
             // Копия при запуске пишется в фоне: сборка и запись всего хранилища не задерживают первый экран.
-            Task.detached(priority: .utility) { BackupManager.writeAuto() }
+            if let d = BackupManager.externalCopyDate() {
+                foundText = ruDate(d)
+                showFound = true
+            } else {
+                Task.detached(priority: .utility) { BackupManager.writeAuto() }
+            }
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
             await FavUpdater.refreshIfDue()
         }

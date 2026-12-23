@@ -61,6 +61,7 @@ final class OfflineStore: ObservableObject {
     static var current: OfflineStore { LibSite.current.isManga ? manga : shared }
     @Published private(set) var entries: [Int: OfflineEntry] = [:]
     nonisolated let root: URL
+    private var manifestUnreadable = false
 
     init(folder: String = "Offline") {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -70,8 +71,16 @@ final class OfflineStore: ObservableObject {
         rv.isExcludedFromBackup = true
         try? dir.setResourceValues(rv)
         root = dir
-        if let d = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
-           let v = try? JSONDecoder().decode([Int: OfflineEntry].self, from: d) { entries = v }
+        let manifest = dir.appendingPathComponent("manifest.json")
+        if FileManager.default.fileExists(atPath: manifest.path) {
+            if let d = try? Data(contentsOf: manifest),
+               let v = try? JSONDecoder().decode([Int: OfflineEntry].self, from: d) {
+                entries = v
+            } else {
+                // Never overwrite an unreadable legacy manifest with an empty one.
+                manifestUnreadable = true
+            }
+        }
     }
 
     nonisolated func folder(_ novel: Int) -> URL { root.appendingPathComponent(String(novel), isDirectory: true) }
@@ -87,8 +96,9 @@ final class OfflineStore: ObservableObject {
     }
 
     private func persist() {
+        guard !manifestUnreadable else { return }
         if let d = try? JSONEncoder().encode(entries) {
-            try? d.write(to: root.appendingPathComponent("manifest.json"), options: .atomic)
+            try? OfflineFilePolicy.writeNonEmpty(d, to: root.appendingPathComponent("manifest.json"))
         }
     }
 
@@ -103,8 +113,13 @@ final class OfflineStore: ObservableObject {
 
     var allEntries: [OfflineEntry] { entries.values.sorted { $0.updated > $1.updated } }
     var totalBytes: Int { entries.values.reduce(0) { $0 + $1.files.values.reduce(0, +) } }
-    func isDownloaded(_ novel: Int, _ chapter: Int) -> Bool { entries[novel]?.files[chapter] != nil }
-    func downloadedCount(_ novel: Int) -> Int { entries[novel]?.files.count ?? 0 }
+    func isDownloaded(_ novel: Int, _ chapter: Int) -> Bool {
+        entries[novel]?.files[chapter] != nil &&
+            OfflineFilePolicy.nonEmptyFileSize(chapterFile(novel, chapter)) != nil
+    }
+    func downloadedCount(_ novel: Int) -> Int {
+        entries[novel]?.files.keys.filter { isDownloaded(novel, $0) }.count ?? 0
+    }
 
     func coverURL(_ novel: Int) -> URL? {
         let f = coverFile(novel)
@@ -115,7 +130,7 @@ final class OfflineStore: ObservableObject {
     func savedChapters(_ novel: Int) -> [NovelChapter] {
         guard let e = entries[novel] else { return [] }
         return e.chapters
-            .filter { e.files[$0.id] != nil }
+            .filter { isDownloaded(novel, $0.id) }
             .map { NovelChapter(id: $0.id, volume: $0.volume, number: $0.number, name: $0.name, date: $0.date) }
     }
 
@@ -128,16 +143,22 @@ final class OfflineStore: ObservableObject {
         persist()
     }
 
-    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) {
-        try? FileManager.default.createDirectory(at: folder(novel.id), withIntermediateDirectories: true)
-        try? raw.write(to: chapterFile(novel.id, chapter.id), options: .atomic)
+    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) throws {
+        guard !manifestUnreadable else {
+            throw NSError(domain: "offline", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Манифест скачанных глав не читается. Старые файлы сохранены; восстановите манифест перед загрузкой."
+            ])
+        }
         var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
         e.novel = novel
         if !chapters.isEmpty { e.chapters = chapters.map { $0.saved } }
         e.files[chapter.id] = raw.count + extraBytes
         e.updated = Date()
-        entries[novel.id] = e
-        persist()
+        var updated = entries
+        updated[novel.id] = e
+        try OfflineFilePolicy.commitChapter(raw, to: chapterFile(novel.id, chapter.id),
+                                            manifest: updated, at: root.appendingPathComponent("manifest.json"))
+        entries = updated
     }
 
     func remove(novel: Int, chapter: Int) {
@@ -420,16 +441,23 @@ final class DownloadManager: ObservableObject {
         }
         let store = job.store
         let nid = job.novel.id
-        try? FileManager.default.createDirectory(at: store.folder(nid), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: store.folder(nid), withIntermediateDirectories: true)
         let targets: [(URL, URL)] = urls.map { ($0, store.imageFile(novel: nid, chapter: c.id, url: $0)) }
-        let imageBytes = await DownloadManager.pool(targets, width: 6) { t in
+        let sizes = await DownloadManager.pool(targets, width: 6) { t in
             await DownloadManager.fetchImage(t.0, to: t.1)
-        }.reduce(0, +)
-        if Task.isCancelled { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+        guard sizes.count == targets.count, sizes.allSatisfy({ $0 > 0 }) else {
+            throw NSError(domain: "offline", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "Не все иллюстрации главы сохранены. Попробуйте загрузить её ещё раз."
+            ])
+        }
+        let imageBytes = sizes.reduce(0, +)
         if let cover = job.novel.imageURL, store.coverURL(nid) == nil {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
-        store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
+        try Task.checkCancellation()
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
     }
 
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
@@ -443,7 +471,7 @@ final class DownloadManager: ObservableObject {
         }
         let store = job.store
         let nid = job.novel.id
-        try? FileManager.default.createDirectory(at: store.folder(nid), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: store.folder(nid), withIntermediateDirectories: true)
         var bytes = 0
         var failedPages = 0
         let targets: [([URL], URL)] = pages.map { ($0.urls, store.mangaPageFile(nid, c.id, $0.id)) }
@@ -467,7 +495,8 @@ final class DownloadManager: ObservableObject {
         if let cover = job.novel.imageURL, store.coverURL(nid) == nil {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
-        store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
+        try Task.checkCancellation()
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
     }
 
     actor PageCounter {
@@ -475,11 +504,19 @@ final class DownloadManager: ObservableObject {
         func bump() -> Int { n += 1; return n }
     }
 
+    nonisolated private static func cachedImageSize(_ file: URL) -> Int? {
+        guard let size = OfflineFilePolicy.nonEmptyFileSize(file),
+              let image = CGImageSourceCreateWithURL(file as CFURL, nil),
+              CGImageSourceGetCount(image) > 0 else { return nil }
+        return size
+    }
+
     nonisolated static func fetchMangaPage(_ urls: [URL], to file: URL, referer: String) async -> Int {
-        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 { return size }
+        if let size = cachedImageSize(file) { return size }
         let agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         for round in 0..<2 {
             for u in urls {
+                guard !Task.isCancelled else { return 0 }
                 var req = URLRequest(url: u)
                 req.timeoutInterval = 20
                 req.setValue(referer, forHTTPHeaderField: "Referer")
@@ -489,8 +526,9 @@ final class DownloadManager: ObservableObject {
                    let code = (resp as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
                    !data.isEmpty,
                    let src = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(src) > 0 {
-                    try? data.write(to: file, options: .atomic)
-                    return data.count
+                    guard !Task.isCancelled else { return 0 }
+                    do { try OfflineFilePolicy.writeNonEmpty(data, to: file); return data.count }
+                    catch { return 0 }
                 }
             }
             if round == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
@@ -499,16 +537,18 @@ final class DownloadManager: ObservableObject {
     }
 
     nonisolated static func fetchImage(_ url: URL, to file: URL) async -> Int {
-        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 { return size }
+        if let size = cachedImageSize(file) { return size }
         for attempt in 0..<3 {
+            guard !Task.isCancelled else { return 0 }
             var req = URLRequest(url: url)
             req.timeoutInterval = 30
             req.setValue("https://ranobelib.me/", forHTTPHeaderField: "Referer")
             if let (data, resp) = try? await DownloadManager.session.data(for: req),
                (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                !data.isEmpty, UIImage(data: data) != nil {
-                try? data.write(to: file, options: .atomic)
-                return data.count
+                guard !Task.isCancelled else { return 0 }
+                do { try OfflineFilePolicy.writeNonEmpty(data, to: file); return data.count }
+                catch { return 0 }
             }
             try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
         }
