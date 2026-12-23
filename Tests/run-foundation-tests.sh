@@ -20,3 +20,6 @@ swiftc Yume/Core/CatalogFilterPolicy.swift Tests/CatalogFilterPolicyTests.swift 
 
 swiftc Yume/Core/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTests.swift -o "$temp/library-tests"
 "$temp/library-tests"
+
+swiftc Yume/Core/DesktopReaderPolicy.swift Tests/DesktopReaderPolicyTests.swift -o "$temp/reader-tests"
+"$temp/reader-tests"

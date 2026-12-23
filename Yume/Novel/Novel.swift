@@ -25,8 +25,9 @@ struct Novel: Codable, Identifiable, Hashable {
 
 extension Anime {
     /// Ключ в хранилище прочитанного: у манги и ранобэ id тайтлов могут совпасть.
-    var readKey: Int {
-        let site = LibSite.current
+    var readKey: Int { readKey(site: LibSite.current) }
+
+    func readKey(site: LibSite) -> Int {
         return site.isHentai ? -(id + 500_000_000) : (site.isManga ? -id : id)
     }
 }
@@ -278,16 +279,15 @@ enum NovelService {
 enum SiteSync {
     private static var sent = Set<String>()
 
-    static func view(novelID: Int, chapterID: Int) {
+    static func view(novelID: Int, chapterID: Int, site: LibSite = LibSite.current) {
         guard let token = Keychain.get("lib.token"), !token.isEmpty else { return }
-        let site = LibSite.current
         guard site.isBook else { return }
         let key = "\(site.key):\(novelID):\(chapterID)"
         guard sent.insert(key).inserted else { return }
         let path = "\(site.apiPath)/\(novelID)/chapters/\(chapterID)/view"
         Task.detached(priority: .utility) {
             do {
-                _ = try await AnimelibAPI.shared.rawData(path, token: token, method: "POST", json: [:])
+                _ = try await AnimelibAPI.shared.rawData(path, token: token, method: "POST", json: [:], site: site)
             } catch {
                 await MainActor.run { _ = SiteSync.sent.remove(key) }
             }
@@ -337,6 +337,7 @@ struct ReadPos: Codable {
     var pct: Int    // прочитано в главе, %
     var t: Int      // когда, секунды
     var n: Int? = nil   // манга: всего страниц в главе
+    var mangaPageID: String? = nil // ID/путь исходной страницы; старые записи читаются без него
 }
 
 @MainActor

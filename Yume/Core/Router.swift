@@ -88,8 +88,8 @@ final class HistoryStore: ObservableObject {
     static let novels = HistoryStore(key: "history.novels.v1")
     static let manga = HistoryStore(key: "history.manga.v1")
     static let hentai = HistoryStore(key: "history.hentai.v1")
-    static var current: HistoryStore {
-        let site = LibSite.current
+    static var current: HistoryStore { forSite(LibSite.current) }
+    static func forSite(_ site: LibSite) -> HistoryStore {
         if site.isHentai { return hentai }
         return site.isManga ? manga : (site.isRanobe ? novels : shared)
     }
@@ -104,8 +104,8 @@ final class HistoryStore: ObservableObject {
         }
     }
 
-    func recordChapter(anime: Anime, chapterID: Int, title: String) {
-        FavMetaStore.shared.markSeen(anime)
+    func recordChapter(anime: Anime, chapterID: Int, title: String, site: LibSite = LibSite.current) {
+        FavMetaStore.shared.markSeen(anime, site: site)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
         if items.count > 30 { items = Array(items.prefix(30)) }

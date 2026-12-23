@@ -545,12 +545,12 @@ actor AnimelibAPI {
         return data
     }
 
-    func rawText(_ path: String, query: [URLQueryItem] = [], token: String? = nil) async -> String {
+    func rawText(_ path: String, query: [URLQueryItem] = [], token: String? = nil, site: LibSite? = nil) async -> String {
         guard var comps = URLComponents(string: apiURL + path) else { return "bad url" }
         if !query.isEmpty { comps.queryItems = query }
         guard let url = comps.url else { return "bad url" }
         var req = URLRequest(url: url)
-        for (k, v) in siteHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in headers(for: site ?? LibSite.current) { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let t = token { req.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         do {

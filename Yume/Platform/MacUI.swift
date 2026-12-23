@@ -23,13 +23,13 @@ struct KeyShortcut: View {
     @Environment(\.isEnabled) private var isEnabled
 
     private static let codes: [KeyEquivalent: UInt16] = [
-        .space: 49, .leftArrow: 123, .rightArrow: 124, .upArrow: 126, .downArrow: 125, .escape: 53, .return: 36
+        .space: 49, .leftArrow: 123, .rightArrow: 124, .upArrow: 126, .downArrow: 125, .escape: 53, .return: 36, .pageUp: 116, .pageDown: 121, .home: 115, .end: 119
     ]
 
     var body: some View {
         // Клавиши без модификаторов ловим по коду и пропускаем, пока курсор в поле ввода (комментарии, поиск).
-        if modifiers.isEmpty, let code = Self.codes[key] {
-            KeyCodeShortcut(keyCode: code, enabled: isEnabled, action: action)
+        if (modifiers.isEmpty || modifiers == .shift), let code = Self.codes[key] {
+            KeyCodeShortcut(keyCode: code, enabled: isEnabled, shift: modifiers == .shift, action: action)
                 .frame(width: 0, height: 0)
         } else {
             Button("", action: action)
@@ -113,11 +113,13 @@ enum MacFullscreen {
 struct KeyCodeShortcut: NSViewRepresentable {
     let keyCode: UInt16
     var enabled = true
+    var shift = false
     let action: () -> Void
 
     final class Probe: NSView {
         var keyCode: UInt16 = 0
         var enabled = true
+        var shift = false
         var action: () -> Void = {}
         private var monitor: Any?
 
@@ -127,7 +129,7 @@ struct KeyCodeShortcut: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 guard let self, self.enabled, e.window === self.window, e.keyCode == self.keyCode,
-                      e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+                      e.modifierFlags.intersection([.command, .control, .option, .shift]) == (self.shift ? .shift : []),
                       !(e.window?.firstResponder is NSTextView) else { return e }
                 self.action()
                 return nil
@@ -139,11 +141,11 @@ struct KeyCodeShortcut: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Probe {
         let p = Probe()
-        p.keyCode = keyCode; p.enabled = enabled; p.action = action
+        p.keyCode = keyCode; p.enabled = enabled; p.shift = shift; p.action = action
         return p
     }
 
     func updateNSView(_ p: Probe, context: Context) {
-        p.keyCode = keyCode; p.enabled = enabled; p.action = action
+        p.keyCode = keyCode; p.enabled = enabled; p.shift = shift; p.action = action
     }
 }

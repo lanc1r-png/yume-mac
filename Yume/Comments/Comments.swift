@@ -112,15 +112,17 @@ final class CommentsViewModel: ObservableObject {
     @Published var sort: CommentSort = .new
     let animeID: Int
     let slug: String
+    let networkSite: LibSite
     private(set) var types: [String]
     var type: String { types.first ?? "anime" }
     private var page = 1
     private var finished = false
 
-    init(animeID: Int, slug: String, postType: String? = nil, alternatives: [String] = []) {
+    init(animeID: Int, slug: String, postType: String? = nil, alternatives: [String] = [], site: LibSite = LibSite.current) {
+        self.networkSite = site
         self.animeID = animeID
         self.slug = slug
-        self.types = [postType ?? LibSite.current.postType] + alternatives
+        self.types = [postType ?? site.postType] + alternatives
     }
 
     var sorted: [CommentItem] {
@@ -184,7 +186,7 @@ final class CommentsViewModel: ObservableObject {
         var lastError: Error = APIError.badURL
         for (path, query) in attempts {
             do {
-                let data = try await AnimelibAPI.shared.rawData(path, query: query, token: AuthStore.shared.token)
+                let data = try await AnimelibAPI.shared.rawData(path, query: query, token: AuthStore.shared.token, site: networkSite)
                 guard let root = J.obj(data) else { continue }
                 let list = CommentParser.parse(root)
                 if sampleKeys.isEmpty {
@@ -221,13 +223,13 @@ final class CommentsViewModel: ObservableObject {
             if fresh.isEmpty || hasNext == false { finished = true }
             error = nil
             if items.isEmpty {
-                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery(), site: networkSite)
             }
         } catch {
             finished = true
             if items.isEmpty {
                 self.error = error.localizedDescription
-                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery())
+                debug = await AnimelibAPI.shared.rawText("/comments", query: firstPageQuery(), site: networkSite)
             }
         }
     }
@@ -280,7 +282,7 @@ final class CommentsViewModel: ObservableObject {
         var errors: [String] = []
         for (name, b) in variants {
             do {
-                _ = try await AnimelibAPI.shared.rawData("/comments", token: t, method: "POST", json: b)
+                _ = try await AnimelibAPI.shared.rawData("/comments", token: t, method: "POST", json: b, site: networkSite)
                 return nil
             } catch {
                 errors.append("\(name): \(error.localizedDescription)")
@@ -301,7 +303,7 @@ final class CommentsViewModel: ObservableObject {
         var last = ""
         for (path, body) in attempts {
             do {
-                _ = try await AnimelibAPI.shared.rawData(path, token: t, method: "POST", json: body)
+                _ = try await AnimelibAPI.shared.rawData(path, token: t, method: "POST", json: body, site: networkSite)
                 return nil
             } catch {
                 last = error.localizedDescription
@@ -316,7 +318,7 @@ final class CommentsViewModel: ObservableObject {
         let known = Set(items.map { $0.id })
         for key in ["parent_comment", "parent_id", "parent_comment_id"] {
             let query = [q("post_id", String(animeID)), q("post_type", type), q(key, String(c.id))]
-            if let data = try? await AnimelibAPI.shared.rawData("/comments", query: query, token: AuthStore.shared.token),
+            if let data = try? await AnimelibAPI.shared.rawData("/comments", query: query, token: AuthStore.shared.token, site: networkSite),
                let root = J.obj(data) {
                 let list = CommentParser.parse(root).filter { $0.id != c.id && !known.contains($0.id) }
                 if !list.isEmpty { repliesLoaded[c.id] = list; return }
