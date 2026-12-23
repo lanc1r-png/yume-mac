@@ -96,12 +96,13 @@ struct SettingsView: View {
         }
         let sum = BackupManager.summary(d)
         if let n = BackupManager.restore(d) {
+            BackupManager.acceptExternal()
             backupInfo = "Восстановлено записей: \(n). \(sum)"
             restored = true
             showRestartAlert = true
             Haptics.success()
         } else {
-            backupInfo = "Это не файл копии Yume (или он повреждён)."
+            backupInfo = "Не удалось восстановить копию: проверьте формат и свободное место. Старые данные не заменяются без контрольной копии."
         }
     }
 
@@ -599,18 +600,17 @@ struct SettingsView: View {
     /// Внутри только действия, пояснение — подписью под карточкой
     private var backupBlock: some View {
         section("Резервная копия", tint: SettingsTint.backup,
-                footer: "Прогресс, избранное, история и настройки. Файл сам обновляется при каждом сворачивании. Перед удалением приложения скопируй его, а после установки положи в ту же папку — всё подхватится само.") {
+                footer: "Прогресс, избранное, история и настройки. Файл обновляется автоматически. Для переноса положи копию в Документы и подтверди восстановление. Перед импортом текущие настройки сохраняются отдельно.") {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
                 rowText("Файл копии",
-                        "Папка Yume в Application Support" + (BackupManager.lastAuto.map { " · \(ruDate($0))" } ?? ""))
+                        "Документы · Yume-backup.plist" + (BackupManager.lastAuto.map { " · \(ruDate($0))" } ?? ""))
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 9)
             rowDivider
-            actionRow("arrow.down.doc.fill", "Загрузить копию", "из папки приложения") {
+            actionRow("arrow.down.doc.fill", "Загрузить копию", "из папки Документы") {
                 let r = BackupManager.readAppFolderCopy()
-                BackupManager.acceptExternal()
                 finishRestore(r.0, r.1)
             }
             rowDivider

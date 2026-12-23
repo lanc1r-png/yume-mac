@@ -1,7 +1,18 @@
 name: Build Mac app (unsigned)
 on:
   push:
+    branches-ignore:
+      - ci-logs
   workflow_dispatch:
+    inputs:
+      launch_smoke:
+        description: "Run optional app launch smoke test"
+        type: boolean
+        default: false
+
+concurrency:
+  group: mac-build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -9,8 +20,13 @@ permissions:
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Foundation regression tests
+        run: |
+          set -o pipefail
+          bash Tests/run-foundation-tests.sh 2>&1 | tee foundation-tests.log
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
@@ -23,27 +39,38 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
-      - name: Publish diagnostics
+      - name: Upload diagnostics
         if: always()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: ./ci/report.sh "${{ job.status }}"
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yume-mac-diagnostics
+          path: |
+            foundation-tests.log
+            build.log
+          if-no-files-found: warn
       - name: Ad-hoc sign and zip
         run: |
-          APP=$(find build/Build/Products -maxdepth 2 -name "*.app" | head -1)
-          echo "App: $APP"
+          set -euo pipefail
+          APP="build/Build/Products/Release/Yume.app"
+          test -d "$APP"
           codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
           ditto -c -k --sequesterRsrc --keepParent "$APP" Yume-mac-unsigned.zip
-      - name: Smoke test and screenshots
-        if: always()
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: ./ci/smoke.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Yume-mac-unsigned
           path: Yume-mac-unsigned.zip
+          if-no-files-found: error
+      - name: Optional launch smoke test
+        if: github.event_name == 'workflow_dispatch' && inputs.launch_smoke
+        run: bash ci/smoke-launch.sh
+      - name: Upload launch smoke log
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.launch_smoke
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yume-launch-smoke
+          path: launch-smoke.log
+          if-no-files-found: warn
       - name: Publish release (main only)
         if: github.ref == 'refs/heads/main'
         env:
@@ -52,5 +79,5 @@ jobs:
           gh release delete mac-latest --cleanup-tag --yes || true
           gh release create mac-latest Yume-mac-unsigned.zip \
             --title "Yume для Mac (последняя сборка)" \
-            --notes "Коммит ${GITHUB_SHA::7}. Без платной подписи: правый клик, Открыть, либо xattr -cr Yume.app." \
+            --notes "Коммит ${GITHUB_SHA::7}. Сборка с ad-hoc подписью." \
             --target "$GITHUB_SHA"

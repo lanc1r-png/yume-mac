@@ -58,7 +58,9 @@ final class ProfileLook: ObservableObject {
 
     nonisolated static func read(_ key: String) -> ProfileMedia? {
         guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(ProfileMedia.self, from: d)
+        guard let media = try? JSONDecoder().decode(ProfileMedia.self, from: d),
+              BackupFormatPolicy.safeFileName(media.file) else { return nil }
+        return media
     }
 
     private static func write(_ m: ProfileMedia?, _ key: String) {
@@ -105,7 +107,7 @@ final class ProfileLook: ObservableObject {
     }
 
     nonisolated static func restoreFiles(_ files: [String: Data]) {
-        for (name, d) in files where !name.contains("/") {
+        for (name, d) in files where BackupFormatPolicy.safeFileName(name) {
             try? d.write(to: dir.appendingPathComponent(name), options: .atomic)
         }
     }
