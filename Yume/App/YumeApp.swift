@@ -42,6 +42,8 @@ struct YumeCommands: Commands {
             Button("Скачанное") { Task { @MainActor in AppRouter.shared.tab = MacRoute.downloads.rawValue } }
                 .keyboardShortcut("5", modifiers: .command)
                 .disabled(!MacNavigationPolicy.platform(platform).supportsDownloads)
+            Button("Коллекции") { Task { @MainActor in AppRouter.shared.tab = MacRoute.collections.rawValue } }.keyboardShortcut("6", modifiers: .command)
+            Button("Статистика") { Task { @MainActor in AppRouter.shared.tab = MacRoute.statistics.rawValue } }.keyboardShortcut("7", modifiers: .command)
         }
         CommandMenu("Платформа") {
             ForEach(MacPlatform.allCases) { item in

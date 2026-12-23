@@ -25,7 +25,8 @@ struct MacShell: View {
         var items = [
             Item(route: .home, title: "Главная", icon: "house"),
             Item(route: .catalog, title: "Каталог", icon: "square.grid.2x2"),
-            Item(route: .favorites, title: "Избранное", icon: "heart")
+            Item(route: .favorites, title: "Избранное", icon: "heart"),
+            Item(route: .collections, title: "Коллекции", icon: "folder")
         ]
         if active.supportsDownloads {
             items.append(Item(route: .downloads, title: "Скачанное", icon: "arrow.down.circle"))
@@ -35,6 +36,7 @@ struct MacShell: View {
 
     private let account = [
         Item(route: .profile, title: "Профиль", icon: "person.crop.circle"),
+        Item(route: .statistics, title: "Статистика", icon: "chart.bar.xaxis"),
         Item(route: .settings, title: "Настройки", icon: "gearshape")
     ]
 
@@ -177,6 +179,8 @@ struct MacShell: View {
         case .profile: ProfileView()
         case .settings: SettingsView()
         case .downloads: NavigationStack { OfflineLibraryView() }
+        case .collections: MacLibraryView(site: LibSite.current)
+        case .statistics: StatsView()
         }
     }
 }

@@ -30,6 +30,7 @@ final class AppRouter: ObservableObject {
     @Published var pendingSearchTitle: SearchTitleDestination?
     /// Избранное с фильтром: статус («Читаю»…) или своя папка сайта («Любимые»…)
     @Published var pendingFavStatus: ListStatus?
+    @Published private(set) var favoritesRequestID = 0
     @Published var pendingFavFolder: Int?
 
     func openSearchTitle(site: LibSite, anime: Anime) {
@@ -43,6 +44,7 @@ final class AppRouter: ObservableObject {
         pendingFavStatus = status
         pendingFavFolder = folder
         tab = 2
+        favoritesRequestID &+= 1
     }
 
     /// Каталог с одним выбранным жанром или тегом (по нажатию на него на странице тайтла).

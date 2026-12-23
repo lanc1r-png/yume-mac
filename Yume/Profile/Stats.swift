@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import AVKit
 import AVFoundation
 import Foundation
@@ -77,17 +78,22 @@ final class ActivityStore: ObservableObject {
 
     func flush() {
         guard dirty else { return }
-        dirty = false
-        lastSave = Date()
-        if let d = try? JSONEncoder().encode(days) { UserDefaults.standard.set(d, forKey: key) }
+        if let d = try? JSONEncoder().encode(days) {
+            UserDefaults.standard.set(d, forKey: key)
+            dirty = false
+            lastSave = Date()
+        }
     }
 }
 
 struct StatsView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject private var act = ActivityStore.shared
     @ObservedObject private var prog = ProgressStore.shared
     @ObservedObject private var reads = ReadStore.shared
     @State private var chart = 0
+    @State private var period = 7
+    @State private var selectedDay: String?
 
     private struct Bar: Identifiable {
         let id: String
@@ -130,11 +136,11 @@ struct StatsView: View {
     }
 
     private var episodesFinished: Int { prog.items.values.filter { $0.finished }.count }
-    private var mangaChapters: Int {
-        reads.read.filter { (Int($0.key) ?? 0) < 0 }.values.reduce(0) { $0 + $1.count }
-    }
-    private var novelChapters: Int {
-        reads.read.filter { (Int($0.key) ?? 0) >= 0 }.values.reduce(0) { $0 + $1.count }
+    private func chapters(site: String) -> Int {
+        reads.read.reduce(0) { total, pair in
+            guard let key = Int(pair.key), UniversalSearchPolicy.noteIdentity(key)?.site == site else { return total }
+            return total + pair.value.count
+        }
     }
 
     private func chaptersIn(_ n: Int) -> Int {
@@ -143,9 +149,9 @@ struct StatsView: View {
 
     private var bars: [Bar] {
         let f = DateFormatter()
-        f.dateFormat = "d"
+        f.dateFormat = "dd.MM"
         var out: [Bar] = []
-        for (k, d) in lastDays(14) {
+        for (k, d) in lastDays(period) {
             let a = act.days[k] ?? DayActivity()
             let v = chart == 0 ? Double(a.novels + a.manga) : Double(a.episodes)
             out.append(Bar(id: k, label: f.string(from: d), value: v))
@@ -166,48 +172,73 @@ struct StatsView: View {
 
     var body: some View {
         let list = bars
-        let maxV = max(list.map { $0.value }.max() ?? 1, 1)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                Text("Моя активность").font(.largeTitle.bold())
+                Text("Локальная статистика на всех платформах").foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 280 : 180), spacing: 12)], spacing: 12) {
                     tile("Дней подряд", "\(streak)", "flame.fill")
                     tile("Серий досмотрено", "\(episodesFinished)", "checkmark.circle.fill")
                     tile("Глав за неделю", "\(chaptersIn(7))", "book.fill")
                     tile("Глав за месяц", "\(chaptersIn(30))", "books.vertical.fill")
-                    tile("Глав манги прочитано", "\(mangaChapters)", "photo.on.rectangle")
-                    tile("Глав ранобэ прочитано", "\(novelChapters)", "text.book.closed.fill")
+                    tile("Глав манги прочитано", "\(chapters(site: "manga"))", "photo.on.rectangle")
+                    tile("Глав ранобэ прочитано", "\(chapters(site: "ranobe"))", "text.book.closed.fill")
+                    tile("Глав HentaiLib прочитано", "\(chapters(site: "hentai"))", "book.closed")
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("", selection: $chart) {
+                    Picker("Тип активности", selection: $chart) {
                         Text("Чтение, глав").tag(0)
                         Text("Просмотр, серий").tag(1)
                     }
                     .pickerStyle(.segmented)
-                    HStack(alignment: .bottom, spacing: 5) {
+                    Picker("Период", selection: $period) {
+                        Text("7 дней").tag(7)
+                        Text("30 дней").tag(30)
+                        Text("90 дней").tag(90)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("\(Int(list.reduce(0) { $0 + $1.value })) " + (chart == 0 ? "глав" : "серий") + " за период")
+                        .font(.headline.monospacedDigit())
+                    Chart(list) { b in
+                        BarMark(x: .value("Дата", b.label), y: .value("Количество", b.value))
+                            .foregroundStyle(selectedDay == nil || selectedDay == b.id ? Theme.accent : Theme.accent.opacity(0.30))
+                            .accessibilityLabel(b.label)
+                            .accessibilityValue("\(Int(b.value))")
+                    }
+                    .chartXAxis {
+                        AxisMarks(values: list.enumerated().compactMap { index, bar in
+                            index % max(1, period / 6) == 0 ? bar.label : nil
+                        })
+                    }
+                    .chartYScale(domain: 0...max(1, list.map { $0.value }.max() ?? 1))
+                    .frame(height: 260)
+                    Picker("День", selection: $selectedDay) {
+                        Text("Выбрать день").tag(nil as String?)
                         ForEach(list) { b in
-                            VStack(spacing: 4) {
-                                Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(b.value > 0 ? Theme.accent : Theme.chip)
-                                    .frame(height: max(4, CGFloat(b.value / maxV) * 90))
-                                Text(b.label).font(.system(size: 9)).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
+                            Text("\(b.label): \(Int(b.value))").tag(Optional(b.id))
                         }
                     }
-                    .frame(height: 118)
+                    .onChange(of: period) { _, _ in selectedDay = nil }
+                    if let day = list.first(where: { $0.id == selectedDay }) {
+                        Text("\(day.label) · \(Int(day.value)) " + (chart == 0 ? "глав" : "серий"))
+                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+
                 }
                 .padding(14)
                 .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
 
-                Text("Считаются прочитанные главы, досмотренные серии и дни подряд. Время не отслеживается.")
+                Text("Считаются прочитанные главы, досмотренные серии и дни подряд. Дни с открытием серии также входят в серию активности. График глав объединяет мангу, HentaiLib и ранобэ. Время не отслеживается.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(14)
+            .padding(22)
+            .frame(maxWidth: 1200, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .background(AppBackground())
         .navigationTitle("Статистика")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
+

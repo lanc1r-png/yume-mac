@@ -754,6 +754,8 @@ struct WideCard: View {
 
 struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
+    @ObservedObject private var personalStore = LibraryCollectionsStore.shared
+    private let recommendationSite = LibSite.current
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var favMeta = FavMetaStore.shared
     private func favStatus(_ a: Anime) -> ListStatus? {
@@ -802,9 +804,15 @@ struct HomeView: View {
     private let ranobe = LibSite.current.isBook
 
     /// «Выбор дня»: из лучших и популярных, один и тот же в течение суток.
+    private var recommendedPopular: [Anime] {
+        vm.popular.filter { !personalStore.personal($0.id, site: recommendationSite).hiddenFromRecommendations }
+    }
+    private var recommendedTop: [Anime] {
+        vm.top.filter { !personalStore.personal($0.id, site: recommendationSite).hiddenFromRecommendations }
+    }
     private var todayPick: Anime? {
         var seen = Set<Int>()
-        let pool = (vm.top.prefix(12) + vm.popular.prefix(10)).filter { seen.insert($0.id).inserted }
+        let pool = (recommendedTop.prefix(12) + recommendedPopular.prefix(10)).filter { seen.insert($0.id).inserted }
         guard !pool.isEmpty else { return nil }
         let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
         return pool[day % pool.count]
@@ -968,18 +976,18 @@ struct HomeView: View {
                             }
                         }
 
-                        if !vm.popular.isEmpty {
+                        if !recommendedPopular.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeader(title: ranobe ? "Сейчас читают" : "Сейчас смотрят") { router.openCatalog(sort: .views) }
                                 LazyVStack(spacing: 0) {
-                                    if let first = vm.popular.first {
+                                    if let first = recommendedPopular.first {
                                         TitleLink(anime: first) { PopularHero(anime: first) }
                                             .buttonStyle(.pressable)
                                             .padding(.bottom, 8)
                                     }
                                     // на главной — только первая десятка, весь список открывается в Каталоге
                                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12, alignment: .top)], spacing: 8) {
-                                        ForEach(Array(vm.popular.prefix(10).enumerated()).dropFirst(), id: \.element.id) { i, a in
+                                        ForEach(Array(recommendedPopular.prefix(10).enumerated()).dropFirst(), id: \.element.id) { i, a in
                                             TitleLink(anime: a) { AnimeRow(anime: a, rank: i + 1, light: true, status: favStatus(a)) }
                                                 .buttonStyle(.pressable)
                                         }
@@ -1010,10 +1018,10 @@ struct HomeView: View {
                             }
                         }
 
-                        if !vm.top.isEmpty {
+                        if !recommendedTop.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
                                 SectionHeader(title: "Лучшее по рейтингу") { router.openCatalog(sort: .rating) }
-                                rankedRail(Array(vm.top.prefix(10)))
+                                rankedRail(Array(recommendedTop.prefix(10)))
                             }
                         }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// Stable route IDs keep existing AppRouter / persisted debug preferences compatible.
 enum MacRoute: Int, CaseIterable {
-    case home = 0, catalog = 1, favorites = 2, profile = 3, settings = 4, downloads = 5
+    case home = 0, catalog = 1, favorites = 2, profile = 3, settings = 4, downloads = 5, collections = 6, statistics = 7
 }
 
 enum MacPlatform: String, CaseIterable, Identifiable {

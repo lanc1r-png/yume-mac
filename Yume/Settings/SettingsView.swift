@@ -556,7 +556,7 @@ struct SettingsView: View {
         .confirmationDialog("Очистить избранное?", isPresented: $confirmFavorites, titleVisibility: .visible) {
             Button("Очистить", role: .destructive) {
                 FavoritesStore.shared.clear(); FavoritesStore.novels.clear(); FavoritesStore.manga.clear(); FavoritesStore.hentai.clear()
-                info = "Избранное очищено"
+                info = "Избранное очищено. Личные коллекции, оценки и теги сохранены."
             }
         }
     }
