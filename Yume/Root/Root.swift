@@ -15,9 +15,8 @@ import AppKit
 #endif
 
 struct RootView: View {
-    @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.platform") private var platform = "anime"
-    @AppStorage("set.theme") private var appTheme = "system"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @State private var newBadge = 0
@@ -36,21 +35,14 @@ struct RootView: View {
         }
     }
 
-    private var scheme: ColorScheme? {
-        switch appTheme {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
-        }
-    }
-
     var body: some View {
         MacShell(selection: $router.tab, platform: $platform, newBadge: newBadge)
-        .id(accentHex + platform)
         .overlay(alignment: .top) { RateLimitBanner() }
-        .transition(.opacity)
-        .tint(Color(hex: accentHex))
-        .preferredColorScheme(scheme)
+        .onChange(of: platform, initial: true) { _, value in
+            let normalized = MacNavigationPolicy.platform(value)
+            if value != normalized.rawValue { platform = normalized.rawValue }
+            newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { ProgressStore.shared.flush(); ActivityStore.shared.flush() }
             if phase == .background { BackupManager.writeAuto() }
@@ -93,17 +85,18 @@ struct RootView: View {
                 Text(t)
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .glassCapsule()
                     .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
                     .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
                     .task(id: t) {
                         try? await Task.sleep(nanoseconds: 1_800_000_000)
                         if router.toast == t { router.toast = nil }
                     }
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: router.toast)
+        .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8), value: router.toast)
+        .macAppearance()
     }
 }
 

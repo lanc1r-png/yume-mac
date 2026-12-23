@@ -857,14 +857,8 @@ struct MangaChapterPicker: View {
 }
 
 extension View {
-    /// Стекло в духе iOS: размытие, лёгкая светлая подложка, блик по краю и мягкая тень.
-    @ViewBuilder func liquidGlass<S: Shape>(_ shape: S) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            legacyGlass(shape)
-        }
-    }
+    /// Shared Mac glass, including system accessibility preferences.
+    func liquidGlass<S: Shape>(_ shape: S) -> some View { glassShape(shape) }
 
     func legacyGlass<S: Shape>(_ shape: S) -> some View {
         self

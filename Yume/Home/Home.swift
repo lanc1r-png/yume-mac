@@ -145,22 +145,6 @@ struct TopBlur: View {
     }
 }
 
-extension View {
-    /// Маленькая стеклянная капсула для бейджей и кнопок (на iOS 26 настоящее стекло, ниже — блюр).
-    @ViewBuilder func glassCapsule() -> some View {
-        glassShape(Capsule())
-    }
-
-    /// Настоящее стекло iOS 26 (подчиняется системным настройкам прозрачности), ниже — обычный блюр.
-    @ViewBuilder func glassShape<S: Shape>(_ shape: S) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(.regular, in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
-        }
-    }
-}
-
 struct SectionHeader: View {
     let title: String
     var action: (() -> Void)? = nil

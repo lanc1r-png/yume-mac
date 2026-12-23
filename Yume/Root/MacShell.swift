@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Боковая панель в стиле Mac: слева разделы и выбор платформы, справа контент.
+/// Native Mac split view; detail identity follows the site, not accent or sidebar visibility.
 struct MacShell: View {
     @Binding var selection: Int
     @Binding var platform: String
@@ -8,80 +8,103 @@ struct MacShell: View {
     @State private var query = ""
     @State private var visibility = NavigationSplitViewVisibility.all
     @ObservedObject private var quick = QuickAccessStore.shared
+    @ObservedObject private var router = AppRouter.shared
     @State private var quickOpen: QuickItem?
 
-    private struct Item: Identifiable { let id: Int; let title: String; let icon: String }
+    private struct Item: Identifiable {
+        let route: MacRoute
+        let title: String
+        let icon: String
+        var id: Int { route.rawValue }
+    }
 
-    private var isKino: Bool { platform == "kino" }
+    private var active: MacPlatform { MacNavigationPolicy.platform(platform) }
+    private var route: MacRoute { MacNavigationPolicy.route(selection, platform: active) }
     private var library: [Item] {
-        [Item(id: 0, title: "Главная", icon: "house"),
-         Item(id: 1, title: "Каталог", icon: "square.grid.2x2"),
-         Item(id: 2, title: "Избранное", icon: "heart")]
+        var items = [
+            Item(route: .home, title: "Главная", icon: "house"),
+            Item(route: .catalog, title: "Каталог", icon: "square.grid.2x2"),
+            Item(route: .favorites, title: "Избранное", icon: "heart")
+        ]
+        if active.supportsDownloads {
+            items.append(Item(route: .downloads, title: "Скачанное", icon: "arrow.down.circle"))
+        }
+        return items
     }
-    private var account: [Item] {
-        (isKino ? [] : [Item(id: 3, title: "Профиль", icon: "person.crop.circle")])
-            + [Item(id: 4, title: "Настройки", icon: "gearshape")]
-    }
-    static let platforms: [(String, String, String)] = [
-        ("anime", "Аниме", "play.rectangle"),
-        ("manga", "Манга", "books.vertical"),
-        ("ranobe", "Ранобэ", "text.book.closed"),
-        ("hentai", "Hentai", "flame"),
-        ("kino", "Кино", "film")
+
+    private let account = [
+        Item(route: .profile, title: "Профиль", icon: "person.crop.circle"),
+        Item(route: .settings, title: "Настройки", icon: "gearshape")
     ]
 
     private var selectionOpt: Binding<Int?> {
-        Binding(get: { selection }, set: { if let v = $0 { selection = v } })
+        Binding(get: { route.rawValue }, set: {
+            if let value = $0 { selection = MacNavigationPolicy.route(value, platform: active).rawValue }
+        })
+    }
+
+    private var platformSelection: Binding<MacPlatform> {
+        Binding(get: { active }, set: { platform = $0.rawValue })
     }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
             List(selection: selectionOpt) {
-                Section {
-                    Picker("Платформа", selection: $platform) {
-                        ForEach(MacShell.platforms, id: \.0) { p in
-                            SwiftUI.Label(p.1, systemImage: p.2).tag(p.0)
+                Section("Платформа") {
+                    Picker("Платформа", selection: platformSelection) {
+                        ForEach(MacPlatform.allCases) { item in
+                            SwiftUI.Label(item.title, systemImage: item.icon).tag(item)
                         }
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .accessibilityLabel("Платформа")
+                    .help("Переключить платформу")
                 }
                 Section("Библиотека") {
-                    ForEach(library) { item in
-                        row(item)
-                    }
+                    ForEach(library) { row($0) }
                 }
-                if !isKino {
-                    Section("Быстрый доступ") {
-                        let mine = quick.items.filter { $0.site == platform }
-                        if mine.isEmpty {
-                            Text("Правая кнопка по карточке → «В быстрый доступ»")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ForEach(mine) { q in quickRow(q) }
-                            .onMove { quick.move(from: $0, to: $1, site: platform) }
+                Section("Быстрый доступ") {
+                    let mine = quick.items.filter { $0.site == active.rawValue }
+                    if mine.isEmpty {
+                        Text("Закрепите тайтл через контекстное меню.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    ForEach(mine) { q in quickRow(q) }
+                        .onMove { quick.move(from: $0, to: $1, site: active.rawValue) }
                 }
                 Section("Аккаунт") {
-                    ForEach(account) { item in
-                        row(item)
-                    }
+                    ForEach(account) { row($0) }
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
+            .navigationSplitViewColumnWidth(min: MacDesign.sidebarMin,
+                                            ideal: MacDesign.sidebarIdeal,
+                                            max: MacDesign.sidebarMax)
+            .navigationTitle("Yume")
         } detail: {
-            screen(selection)
-                .id(selection)
+            screen(route)
+                .id("\(active.rawValue):\(route.rawValue)")
         }
         .navigationSplitViewStyle(.balanced)
-        .onAppear { openPendingTitle() }
-        .onReceive(AppRouter.shared.$pendingTitle) { _ in openPendingTitle() }
+        .onChange(of: platform, initial: true) { _, value in
+            let normalized = MacNavigationPolicy.platform(value)
+            if value != normalized.rawValue { platform = normalized.rawValue }
+            let nextRoute = MacNavigationPolicy.route(selection, platform: normalized).rawValue
+            if selection != nextRoute { selection = nextRoute }
+            query = ""
+            openPendingTitle()
+        }
+        .onChange(of: selection) { _, value in
+            let normalized = MacNavigationPolicy.route(value, platform: active).rawValue
+            if value != normalized { selection = normalized }
+        }
+        .onChange(of: router.pendingTitle?.id, initial: true) { _, _ in openPendingTitle() }
         .hostWindow(item: $quickOpen) { q in
             NavigationStack {
-                if LibSite.current.isBook {
+                if MacNavigationPolicy.platform(q.site).supportsDownloads {
                     NovelDetailView(novel: Novel(q.anime))
                 } else {
                     DetailView(anime: q.anime)
@@ -89,22 +112,22 @@ struct MacShell: View {
             }
             .frame(minWidth: 720, minHeight: 480)
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Поиск по названию")
+        .searchable(text: $query, placement: .toolbar, prompt: "Поиск · \(active.title)")
         .onSubmit(of: .search) {
-            let q = query.trimmingCharacters(in: .whitespaces)
-            guard !q.isEmpty, !isKino else { return }
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { return }
             SearchHistory.shared.add(q)
-            AppRouter.shared.openCatalog(query: q)
+            router.openCatalog(query: q)
             query = ""
         }
     }
 
     private func openPendingTitle() {
-        guard let a = AppRouter.shared.pendingTitle else { return }
-        // платформа уже переключена: окно открываем только после этого
-        guard UserDefaults.standard.string(forKey: "set.platform") == platform else { return }
-        AppRouter.shared.pendingTitle = nil
-        quickOpen = QuickItem(site: platform, anime: a)
+        // At present pendingTitle is used for anime adaptations.
+        guard active == .anime, MacNavigationPolicy.platform(UserDefaults.standard.string(forKey: "set.platform")) == .anime,
+              let a = router.pendingTitle else { return }
+        router.pendingTitle = nil
+        quickOpen = QuickItem(site: active.rawValue, anime: a)
     }
 
     private func quickRow(_ q: QuickItem) -> some View {
@@ -113,12 +136,14 @@ struct MacShell: View {
                 RemoteImage(url: q.anime.imageURL, maxPixel: 120)
                     .frame(width: 22, height: 32)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .accessibilityHidden(true)
                 Text(q.anime.cardTitle).lineLimit(1)
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(q.anime.cardTitle)
         .contextMenu {
             Button(role: .destructive) { quick.remove(q) } label: {
                 SwiftUI.Label("Убрать из быстрого доступа", systemImage: "pin.slash")
@@ -126,32 +151,22 @@ struct MacShell: View {
         }
     }
 
-    @ViewBuilder
-    private func row(_ item: Item) -> some View {
-        if item.id == 2 && newBadge > 0 {
+    @ViewBuilder private func row(_ item: Item) -> some View {
+        if item.route == .favorites && newBadge > 0 {
             SwiftUI.Label(item.title, systemImage: item.icon).badge(newBadge).tag(item.id)
         } else {
             SwiftUI.Label(item.title, systemImage: item.icon).tag(item.id)
         }
     }
 
-    @ViewBuilder
-    private func screen(_ i: Int) -> some View {
-        if isKino {
-            switch i {
-            case 0: KinoHomeView()
-            case 1: KinoCatalogView()
-            case 2: KinoFavoritesView()
-            default: SettingsView()
-            }
-        } else {
-            switch i {
-            case 0: HomeView()
-            case 1: CatalogView()
-            case 2: FavoritesView()
-            case 3: ProfileView()
-            default: SettingsView()
-            }
+    @ViewBuilder private func screen(_ route: MacRoute) -> some View {
+        switch route {
+        case .home: HomeView()
+        case .catalog: CatalogView()
+        case .favorites: FavoritesView()
+        case .profile: ProfileView()
+        case .settings: SettingsView()
+        case .downloads: NavigationStack { OfflineLibraryView() }
         }
     }
 }

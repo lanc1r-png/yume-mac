@@ -302,7 +302,7 @@ struct SiteLogView: View {
 
 /// Журнал запросов для любого сайта: адресная строка, назад/вперёд, все запросы, iframe-ы плееров и видео
 struct AnySiteLogView: View {
-    @AppStorage("sitelog.lastURL") private var lastURL = "https://kinomig.tv/"
+    @AppStorage("sitelog.lastURL") private var lastURL = "https://v5.animelib.org/"
     @StateObject private var log = SiteLog()
     @StateObject private var box = WebBox()
     @State private var address = ""
