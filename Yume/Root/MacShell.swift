@@ -6,6 +6,7 @@ struct MacShell: View {
     @Binding var platform: String
     var newBadge: Int
     @State private var query = ""
+    @State private var showUniversalSearch = false
     @State private var visibility = NavigationSplitViewVisibility.all
     @ObservedObject private var quick = QuickAccessStore.shared
     @ObservedObject private var router = AppRouter.shared
@@ -94,7 +95,6 @@ struct MacShell: View {
             if value != normalized.rawValue { platform = normalized.rawValue }
             let nextRoute = MacNavigationPolicy.route(selection, platform: normalized).rawValue
             if selection != nextRoute { selection = nextRoute }
-            query = ""
             openPendingTitle()
         }
         .onChange(of: selection) { _, value in
@@ -112,13 +112,23 @@ struct MacShell: View {
             }
             .frame(minWidth: 720, minHeight: 480)
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Поиск · \(active.title)")
-        .onSubmit(of: .search) {
-            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !q.isEmpty else { return }
-            SearchHistory.shared.add(q)
-            router.openCatalog(query: q)
-            query = ""
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showUniversalSearch = true } label: {
+                    SwiftUI.Label("Поиск", systemImage: "magnifyingglass")
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .help("Универсальный поиск (⌘K)")
+            }
+        }
+        .sheet(isPresented: $showUniversalSearch) {
+            UniversalSearchView(query: $query) { hit in
+                showUniversalSearch = false
+                // Detail is pushed inside the main site's catalog (not an unscoped auxiliary window).
+                platform = hit.site.key
+                router.openSearchTitle(site: hit.site, anime: hit.anime)
+            }
+            .frame(minWidth: 700, idealWidth: 940, minHeight: 490, idealHeight: 690)
         }
     }
 

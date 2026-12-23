@@ -294,6 +294,8 @@ struct AnimatedRemoteImage: View {
 struct RemoteImage: View {
     let url: URL?
     var maxPixel: CGFloat = 480
+    var referer: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
     @State private var failed = false
 
@@ -308,11 +310,11 @@ struct RemoteImage: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .task(id: url) { await load() }
+            .task(id: "\(url?.absoluteString ?? "")|\(referer ?? "")|\(maxPixel)") { await load() }
     }
 
     private func load() async {
-        guard let url else { failed = true; return }
+        guard let url else { image = nil; failed = true; return }
         if url.isFileURL {
             // Скачанная обложка: читаем и уменьшаем в фоне, а не целиком на главном потоке.
             let key = ImageCache.key(url, maxPixel)
@@ -325,13 +327,14 @@ struct RemoteImage: View {
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
-        let key = ImageCache.key(url, maxPixel)
+        let source = referer ?? LibSite.current.referer
+        let key = referer == nil ? ImageCache.key(url, maxPixel) : "\(url.absoluteString)#\(Int(maxPixel))#\(source)" as NSString
         if let cached = ImageCache.shared.object(forKey: key) { image = cached; failed = false; return }
         image = nil
         failed = false
-        if let img = await ImageLoader.shared.image(url, referer: LibSite.current.referer, maxPixel: maxPixel) {
+        if let img = await ImageLoader.shared.image(url, referer: source, maxPixel: maxPixel), !Task.isCancelled {
             ImageCache.store(img, key)
-            withAnimation(.easeOut(duration: 0.25)) { image = img }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { image = img }
         } else if !Task.isCancelled {
             failed = true
         }

@@ -754,6 +754,7 @@ struct WideCard: View {
 
 struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var favMeta = FavMetaStore.shared
     private func favStatus(_ a: Anime) -> ListStatus? {
         FavoritesStore.current.contains(a) ? favMeta.status(a) : nil
@@ -846,14 +847,62 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder private var continuePanel: some View {
+        if let h = history.items.first {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: ranobe ? "Продолжить читать" : "Продолжить смотреть",
+                              action: { confirmClear = true }, actionTitle: "Очистить", inset: 0)
+                Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
+                    .buttonStyle(.pressable)
+            }
+        }
+    }
+
+    @ViewBuilder private var dailyPanel: some View {
+        if let pick = todayPick {
+            TitleLink(anime: pick) { TodayHero(anime: pick) }
+                .buttonStyle(.pressable)
+        }
+    }
+
+    @ViewBuilder private var featured: some View {
+        if todayPick != nil && !history.items.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 18) {
+                    continuePanel.frame(minWidth: 350, maxWidth: .infinity, alignment: .leading)
+                    dailyPanel.frame(minWidth: 400, maxWidth: .infinity, alignment: .leading)
+                }
+                VStack(alignment: .leading, spacing: 18) {
+                    continuePanel
+                    dailyPanel
+                }
+            }
+        } else if !history.items.isEmpty {
+            continuePanel.frame(maxWidth: 780, alignment: .leading)
+        } else if todayPick != nil {
+            dailyPanel.frame(maxWidth: 900, alignment: .leading)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        Text(LibSite.current.title).font(.largeTitle.bold())
-                            .padding(.horizontal, 28)
-                            .padding(.top, 8)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(LibSite.current.title).font(.largeTitle.bold())
+                            Spacer()
+                            Button {
+                                Task { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
+                            } label: {
+                                SwiftUI.Label("Обновить", systemImage: "arrow.clockwise")
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(vm.isLoading)
+                            .help("Обновить главную")
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 8)
 
                         if let e = vm.error, vm.fresh.isEmpty {
                             VStack(spacing: 12) {
@@ -864,26 +913,11 @@ struct HomeView: View {
                             .padding(.top, 40)
                         }
 
-                        HStack(alignment: .top, spacing: 18) {
-                            if let pick = todayPick {
-                                TitleLink(anime: pick) { TodayHero(anime: pick) }
-                                    .buttonStyle(.pressable)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            if let h = history.items.first {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    SectionHeader(title: ranobe ? "Продолжить читать" : "Продолжить смотреть",
-                                                  action: { confirmClear = true }, actionTitle: "Очистить", inset: 0)
-                                    Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
-                                        .buttonStyle(.pressable)
-                                }
-                                .frame(width: 440)
-                            }
-                        }
+                        featured
                         .padding(.horizontal, 28)
                         .confirmationDialog("Очистить список?", isPresented: $confirmClear, titleVisibility: .visible) {
                             Button("Очистить всё", role: .destructive) {
-                                withAnimation { history.clear() }
+                                withAnimation(reduceMotion ? nil : .default) { history.clear() }
                             }
                             Button("Отмена", role: .cancel) {}
                         }
@@ -902,7 +936,7 @@ struct HomeView: View {
                                                     .buttonStyle(.pressable)
                                                 Button {
                                                     Haptics.tap()
-                                                    withAnimation(.easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
+                                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
                                                 } label: {
                                                     Image(systemName: "xmark")
                                                         .font(.system(size: 11, weight: .bold))
@@ -914,7 +948,7 @@ struct HomeView: View {
                                                 .buttonStyle(.plain)
                                             }
                                             .frame(width: list.count == 1 ? w : w * 0.88)
-                                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                                            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.9)))
                                             .contextMenu {
                                                 Button(role: .destructive) { history.remove(h.anime.id) } label: {
                                                     Label("Убрать из списка", systemImage: "trash")
@@ -944,7 +978,7 @@ struct HomeView: View {
                                             .padding(.bottom, 8)
                                     }
                                     // на главной — только первая десятка, весь список открывается в Каталоге
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 460), spacing: 10, alignment: .top)], spacing: 0) {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12, alignment: .top)], spacing: 8) {
                                         ForEach(Array(vm.popular.prefix(10).enumerated()).dropFirst(), id: \.element.id) { i, a in
                                             TitleLink(anime: a) { AnimeRow(anime: a, rank: i + 1, light: true, status: favStatus(a)) }
                                                 .buttonStyle(.pressable)
@@ -984,7 +1018,7 @@ struct HomeView: View {
                         }
 
                         if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
-                        Color.clear.frame(height: 120)
+                        Color.clear.frame(height: 28)
                     }
                     .padding(.top, 6)
                     .frame(maxWidth: 1600)
@@ -994,16 +1028,7 @@ struct HomeView: View {
                 .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
                 .statusBarBlur()
             }
-            .background {
-                ZStack(alignment: .top) {
-                    AppBackground()
-                    if let pick = todayPick {
-                        CoverTintLayer(url: pick.posterURL ?? pick.imageURL, strength: 0.5)
-                            .frame(height: 560)
-                            .ignoresSafeArea()
-                    }
-                }
-            }
+            .background(AppBackground())
             .toolbar(.hidden, for: .navBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }

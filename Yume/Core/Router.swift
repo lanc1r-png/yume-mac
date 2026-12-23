@@ -27,9 +27,17 @@ final class AppRouter: ObservableObject {
     @Published var toast: String?
     /// Тайтл, который нужно открыть сразу (например, экранизация с другого сайта).
     @Published var pendingTitle: Anime?
+    @Published var pendingSearchTitle: SearchTitleDestination?
     /// Избранное с фильтром: статус («Читаю»…) или своя папка сайта («Любимые»…)
     @Published var pendingFavStatus: ListStatus?
     @Published var pendingFavFolder: Int?
+
+    func openSearchTitle(site: LibSite, anime: Anime) {
+        pendingQuery = nil; pendingSort = nil; pendingGenres = nil; pendingTags = nil
+        UserDefaults.standard.set(site.key, forKey: "set.platform")
+        pendingSearchTitle = SearchTitleDestination(site: site, anime: anime)
+        tab = MacRoute.catalog.rawValue
+    }
 
     func openFavorites(status: ListStatus? = nil, folder: Int? = nil) {
         pendingFavStatus = status
@@ -55,6 +63,12 @@ final class AppRouter: ObservableObject {
         tab = 1
         catalogRequestID &+= 1
     }
+}
+
+struct SearchTitleDestination: Identifiable {
+    let id = UUID()
+    let site: LibSite
+    let anime: Anime
 }
 
 // MARK: - История просмотра («Продолжить смотреть»)

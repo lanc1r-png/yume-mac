@@ -139,6 +139,7 @@ struct Anime: Codable, Identifiable, Hashable {
     let type: NamedItem?
     let ageRestriction: NamedItem?
     let releaseDateString: String?
+    let siteIDs: [Int]?
 
     var displayTitle: String {
         if let r = rusName, !r.isEmpty { return r }
@@ -172,6 +173,7 @@ struct Anime: Codable, Identifiable, Hashable {
         case rateAvg = "rate_avg"
         case ageRestriction
         case releaseDateString
+        case siteIDs = "site_ids"
     }
 
     init(from decoder: Decoder) throws {
@@ -192,6 +194,11 @@ struct Anime: Codable, Identifiable, Hashable {
         type = try? c.decode(NamedItem.self, forKey: .type)
         ageRestriction = try? c.decode(NamedItem.self, forKey: .ageRestriction)
         releaseDateString = try? c.decode(String.self, forKey: .releaseDateString)
+        if let ids = try? c.decode([Int].self, forKey: .siteIDs) { siteIDs = ids }
+        else if let ids = try? c.decode([String].self, forKey: .siteIDs) {
+            let parsed = ids.compactMap(Int.init)
+            siteIDs = parsed.count == ids.count ? parsed : nil
+        } else { siteIDs = nil }
         rateVotes = (try? decoder.container(keyedBy: RatingKeys.self))
             .flatMap { try? $0.decode(RatingBox.self, forKey: .rating) }?.votes
         if let s = try? c.decode(String.self, forKey: .rateAvg) { rateAvg = s }
