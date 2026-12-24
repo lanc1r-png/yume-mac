@@ -23,6 +23,7 @@ final class HomeViewModel: ObservableObject {
     @Published var newest: [Anime] = []
     @Published var top: [Anime] = []
     @Published var isLoading = false
+    @Published private(set) var hasLoaded = false
     @Published var loadingMore = false
     @Published var error: String?
     private var popularPage = 1
@@ -52,7 +53,7 @@ final class HomeViewModel: ObservableObject {
         // Каждая лента показывается, как только пришла: «Лучшее по рейтингу» перебирает много страниц
         // и раньше задерживало весь экран.
         enum Part { case fresh, popular, newest, top }
-        var gotAny = false
+        var received = 0
         await withTaskGroup(of: (Part, (items: [Anime], hasNext: Bool)?).self) { group in
             group.addTask { (.fresh, await self.fetch(.lastEpisode)) }
             group.addTask { (.popular, await self.fetch(.views)) }
@@ -60,7 +61,7 @@ final class HomeViewModel: ObservableObject {
             group.addTask { (.top, await self.fetch(.rating)) }
             for await (part, res) in group {
                 guard !Task.isCancelled, let r = res else { continue }
-                gotAny = true
+                received += 1
                 let list = uniq(r.items)
                 switch part {
                 case .fresh: fresh = list
@@ -68,24 +69,29 @@ final class HomeViewModel: ObservableObject {
                 case .newest: newest = list
                 case .top: top = list
                 }
-                // Обложки тех же размеров, что берут карточки, иначе подгрузка уходит впустую.
+                // Match the exact cache keys of the visible desktop cards.
+                // Keep speculative loads bounded to the initial row / compact ranking.
                 switch part {
-                case .fresh:
-                    ImageLoader.prefetch(list.prefix(14).compactMap { $0.imageURL }, maxPixel: 480, referer: networkSite.referer)
-                case .newest:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.posterURL ?? $0.imageURL }, maxPixel: 420, referer: networkSite.referer)
-                case .popular:
-                    ImageLoader.prefetch(list.prefix(1).compactMap { $0.posterURL }, maxPixel: 720, referer: networkSite.referer)
-                    ImageLoader.prefetch(list.dropFirst().prefix(14).compactMap { $0.posterURL }, maxPixel: AnimeRow.thumbPixels, referer: networkSite.referer)
-                case .top:
-                    ImageLoader.prefetch(list.prefix(10).compactMap { $0.imageURL }, maxPixel: 480, referer: networkSite.referer)
+                case .fresh, .newest:
+                    ImageLoader.prefetch(list.prefix(7).compactMap { $0.posterURL ?? $0.imageURL },
+                                         maxPixel: 600, referer: networkSite.referer)
+                case .popular, .top:
+                    ImageLoader.prefetch(list.prefix(5).compactMap { $0.posterURL ?? $0.imageURL },
+                                         maxPixel: 300, referer: networkSite.referer)
                 }
             }
         }
         guard !Task.isCancelled else { return }
-        error = gotAny ? nil : (RateLimitState.shared.until != nil
-                                ? "API временно ограничил запросы. Повторите после окончания паузы."
-                                : "Не удалось загрузить данные. Проверьте соединение.")
+        hasLoaded = true
+        if received == 4 {
+            error = nil
+        } else if received > 0 {
+            error = "Часть разделов не загрузилась. Уже загруженные данные сохранены."
+        } else {
+            error = RateLimitState.shared.until != nil
+                ? "API временно ограничил запросы. Повторите после окончания паузы."
+                : "Не удалось загрузить данные. Проверьте соединение."
+        }
     }
 
     func morePopular() async {
@@ -201,8 +207,8 @@ final class FreshInfo: ObservableObject {
     static let shared = FreshInfo()
     @Published private(set) var items: [String: (count: Int?, date: Date?)] = [:]
     private var loading = Set<String>()
-    private func key(_ a: Anime) -> String { "\(LibSite.current.key)-\(a.id)" }
-    func get(_ a: Anime) -> (count: Int?, date: Date?)? { items[key(a)] }
+    private func key(_ a: Anime, site: LibSite) -> String { "\(site.key)-\(a.id)" }
+    func get(_ a: Anime, site: LibSite = LibSite.current) -> (count: Int?, date: Date?)? { items[key(a, site: site)] }
     private struct Saved: Codable { var count: Int?; var date: Date?; var at: Date }
     private var disk: [String: Saved] = {
         guard let d = UserDefaults.standard.data(forKey: "freshinfo.v1"),
@@ -210,16 +216,17 @@ final class FreshInfo: ObservableObject {
         return v.filter { Date().timeIntervalSince($0.value.at) < 86400 }
     }()
 
-    func load(_ a: Anime) async {
-        let k = key(a)
+    func load(_ a: Anime, site: LibSite = LibSite.current) async {
+        let k = key(a, site: site)
         guard items[k] == nil, !loading.contains(k) else { return }
         if let s = disk[k], Date().timeIntervalSince(s.at) < 86400 {
             items[k] = (s.count, s.date)
             return
         }
         loading.insert(k)
-        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl) }
+        let r = await RequestGate.inBackground { await AnimelibAPI.shared.updateInfo(slug: a.slugUrl, site: site) }
         loading.remove(k)
+        guard !Task.isCancelled else { return }
         let v = (count: r.count, date: r.date.flatMap(parseLibDate))
         items[k] = v
         if v.count != nil || v.date != nil {
@@ -752,63 +759,347 @@ struct WideCard: View {
     }
 }
 
+
+// MARK: - Desktop home dashboard
+private struct HomeResumeSnapshot {
+    var fraction: Double?
+    var text: String
+}
+
+private struct HomeSurface: ViewModifier {
+    var featured = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Theme.card)
+                    .overlay {
+                        if featured && contrast != .increased {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(LinearGradient(colors: [Theme.accent.opacity(0.13), .clear],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                        }
+                    }
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(contrast == .increased ? 0.30 : 0.09), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+private struct HomeProgressLine: View {
+    let snapshot: HomeResumeSnapshot
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let fraction = snapshot.fraction {
+                ProgressView(value: fraction)
+                    .tint(Theme.accent)
+                    .controlSize(.small)
+                    .accessibilityLabel("Прогресс")
+                    .accessibilityValue("\(Int(fraction * 100))%")
+            }
+            if !snapshot.text.isEmpty {
+                Text(snapshot.text)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The featured card and the smaller history cards share the same progress
+/// snapshot, computed from the actual current site's stored chapter or episode.
+private struct HomeResumeFeature: View {
+    let item: HistoryItem
+    let site: LibSite
+    let snapshot: HomeResumeSnapshot
+    @Environment(\.yumeAccentHex) private var accentHex
+
+    var body: some View {
+        HStack(spacing: 16) {
+            RemoteImage(url: item.anime.posterURL ?? item.anime.imageURL, maxPixel: 480, referer: site.referer)
+                .frame(width: 92, height: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(site.isBook ? "Продолжить читать" : "Продолжить смотреть")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(item.anime.cardTitle)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(item.episodeTitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                HStack(alignment: .center, spacing: 12) {
+                    HomeProgressLine(snapshot: snapshot)
+                    Image(systemName: site.isBook ? "book.fill" : "play.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white)
+                        .frame(width: 42, height: 42)
+                        .background(Color(hex: accentHex), in: Circle())
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 182)
+        .modifier(HomeSurface(featured: true))
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .help(item.anime.displayTitle + " · " + item.episodeTitle)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct HomeDailyFeature: View {
+    let anime: Anime
+    let site: LibSite
+
+    private var metadata: String {
+        let genres = (anime.genres ?? []).map(\.title).filter { !$0.isEmpty }.prefix(2)
+        return genres.isEmpty
+            ? [anime.type?.title, anime.status?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            : genres.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 15) {
+            RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 480, referer: site.referer)
+                .frame(width: 92, height: 138)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Выбор дня", systemImage: "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                Text(anime.cardTitle)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 6) {
+                    if let rating = anime.rateAvg {
+                        Label(rating, systemImage: "star.fill")
+                            .font(.caption.weight(.medium))
+                            .fixedSize()
+                    }
+                    if !metadata.isEmpty {
+                        Text(metadata).font(.caption).lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("Подробнее").font(.subheadline.weight(.semibold))
+                    Image(systemName: "arrow.right").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Theme.accent)
+                .padding(.top, 5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 182)
+        .modifier(HomeSurface())
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .help(anime.displayTitle)
+    }
+}
+
+private struct HomeHistoryTile: View {
+    let item: HistoryItem
+    let site: LibSite
+    let snapshot: HomeResumeSnapshot
+    let open: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    RemoteImage(url: item.anime.posterURL ?? item.anime.imageURL, maxPixel: 300, referer: site.referer)
+                        .frame(width: 56, height: 84)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.anime.cardTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(item.episodeTitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        HomeProgressLine(snapshot: snapshot)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Продолжить: " + item.anime.displayTitle)
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Theme.chip, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Убрать из истории")
+            .accessibilityLabel("Убрать \(item.anime.displayTitle) из истории")
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: 108)
+        .modifier(HomeSurface())
+        .contextMenu {
+            Button(role: .destructive, action: remove) {
+                Label("Убрать из истории", systemImage: "trash")
+            }
+        }
+    }
+}
+
+/// Exactly one adaptive poster row per feed; the full catalog is one click
+/// away. No clipped horizontal carousel or fixed oversize poster width.
+private struct HomePosterTile: View {
+    let anime: Anime
+    let site: LibSite
+    let freshFeed: Bool
+    let status: ListStatus?
+    @ObservedObject private var fresh = FreshInfo.shared
+
+    private var metadata: String {
+        var parts = [anime.type?.title].compactMap { $0 }.filter { !$0.isEmpty }
+        if freshFeed, let details = fresh.get(anime, site: site) {
+            if let count = details.count, count > 0 { parts.append(site.isBook ? "\(count) гл." : "\(count) эп.") }
+            if let date = details.date { parts.append(ChapterAge.ago(date)) }
+        } else if let value = anime.status?.title, !value.isEmpty {
+            parts.append(value)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 600, referer: site.referer)
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if let rating = anime.rateAvg { RatingBadge(text: rating, compact: true).padding(6) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let status { StatusBadge(status: status, book: site.isBook) }
+                }
+                .accessibilityHidden(true)
+            Text(anime.cardTitle)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+                .multilineTextAlignment(.leading)
+            Text(metadata)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1, reservesSpace: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .help(metadata.isEmpty ? anime.displayTitle : anime.displayTitle + " · " + metadata)
+        .task(id: "\(site.key)-\(anime.id)-\(freshFeed)") {
+            if freshFeed { await fresh.load(anime, site: site) }
+        }
+    }
+}
+
+private struct HomeRankRow: View {
+    let anime: Anime
+    let site: LibSite
+    let rank: Int
+    let status: ListStatus?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("\(rank)")
+                .font(.system(.subheadline, design: .rounded).weight(.bold).monospacedDigit())
+                .foregroundStyle(rank == 1 ? Theme.accent : Color.secondary)
+                .frame(width: 20, alignment: .center)
+            RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 300, referer: site.referer)
+                .frame(width: 36, height: 54)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .topLeading) {
+                    if let status { StatusBadge(status: status, book: site.isBook, size: 18) }
+                }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(anime.cardTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text([anime.type?.title, anime.status?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let rating = anime.rateAvg {
+                Label(rating, systemImage: "star.fill")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .help(anime.displayTitle)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct HomeView: View {
     @StateObject private var vm = HomeViewModel()
     @ObservedObject private var personalStore = LibraryCollectionsStore.shared
-    private let recommendationSite = LibSite.current
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var favorites = FavoritesStore.current
     @ObservedObject private var favMeta = FavMetaStore.shared
-    private func favStatus(_ a: Anime) -> ListStatus? {
-        FavoritesStore.current.contains(a) ? favMeta.status(a) : nil
-    }
-
-    /// «Лучшее по рейтингу»: лента обложек с местом, чтобы не сливалось со списком «Сейчас читают»
-    private func rankedRail(_ list: [Anime]) -> some View {
-        HScroll {
-            LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(Array(list.enumerated()), id: \.element.id) { i, a in
-                    TitleLink(anime: a) {
-                        PosterCard(anime: a, width: 168)
-                            .overlay(alignment: .topLeading) {
-                                Text("\(i + 1)")
-                                    .font(.system(size: 15, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .frame(minWidth: 28, minHeight: 28)
-                                    .background {
-                                        if i < 3 {
-                                            Circle().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .top, endPoint: .bottom))
-                                        } else {
-                                            Circle().fill(Color.black.opacity(0.7))
-                                        }
-                                    }
-                                    .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 0.6))
-                                    .padding(6)
-                            }
-                            .overlay(alignment: .topTrailing) {
-                                if let st = favStatus(a) { StatusBadge(status: st, book: LibSite.current.isBook) }
-                            }
-                    }
-                    .buttonStyle(.pressable)
-                }
-            }
-            .padding(.horizontal, 28)
-        }
-    }
-    @ObservedObject private var history: HistoryStore = HistoryStore.current
+    @ObservedObject private var history = HistoryStore.current
+    @ObservedObject private var progress = ProgressStore.shared
     @ObservedObject private var router = AppRouter.shared
-    @State private var query = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let site = LibSite.current
+
     @State private var confirmClear = false
-    /// «Продолжить»: открываем тайтл и сразу читалку/плеер на нужной главе или серии
+    @State private var showAllHistory = false
+    @State private var readRefresh = 0
     @State private var continueAnime: Anime?
     @State private var pushContinue = false
-    private let ranobe = LibSite.current.isBook
 
-    /// «Выбор дня»: из лучших и популярных, один и тот же в течение суток.
+    private func favStatus(_ a: Anime) -> ListStatus? {
+        favorites.contains(a) ? favMeta.status(a) : nil
+    }
+
     private var recommendedPopular: [Anime] {
-        vm.popular.filter { !personalStore.personal($0.id, site: recommendationSite).hiddenFromRecommendations }
+        vm.popular.filter { !personalStore.personal($0.id, site: site).hiddenFromRecommendations }
     }
     private var recommendedTop: [Anime] {
-        vm.top.filter { !personalStore.personal($0.id, site: recommendationSite).hiddenFromRecommendations }
+        vm.top.filter { !personalStore.personal($0.id, site: site).hiddenFromRecommendations }
     }
     private var todayPick: Anime? {
         var seen = Set<Int>()
@@ -818,237 +1109,282 @@ struct HomeView: View {
         return pool[day % pool.count]
     }
 
-    private func wideRail(_ list: [Anime], newIDs: Set<Int>? = nil) -> some View {
-        var seen = Set<Int>()
-        let unique = list.filter { seen.insert($0.id).inserted }
-        return HScroll {
-            LazyHStack(spacing: 12) {
-                ForEach(unique) { a in
-                    TitleLink(anime: a) { WideCard(anime: a, mark: newIDs.map { $0.contains(a.id) ? "НОВОЕ" : "НОВАЯ ГЛАВА" }) }
-                        .buttonStyle(.pressable)
-                }
-            }
-            .padding(.horizontal, 28)
-        }
+    private var hasFeeds: Bool {
+        !vm.fresh.isEmpty || !vm.newest.isEmpty || !vm.popular.isEmpty || !vm.top.isEmpty
     }
 
-    /// Открывает тайтл и сразу читалку (или плеер) на главе/серии, где ты остановился.
+    private func refresh() async {
+        await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) }
+    }
+
     private func openContinue(_ a: Anime) {
         Haptics.tap()
         continueAnime = a
         pushContinue = true
     }
 
-    private func poster(_ list: [Anime], newIDs: Set<Int> = []) -> some View {
-        // повторяющиеся id ломают ленивую ленту: карточки перестают нажиматься и листаться
-        var seen = Set<Int>()
-        let unique = list.filter { seen.insert($0.id).inserted }
-        return HScroll {
-            LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(unique) { a in
-                    // поменьше, чтобы было видно 3+ карточки и что лента листается
-                    TitleLink(anime: a) { PosterCard(anime: a, width: 168, mark: newIDs.contains(a.id) ? "НОВОЕ" : nil, showFresh: true) }
-                        .buttonStyle(.pressable)
+    private func removeHistory(_ item: HistoryItem) {
+        Haptics.tap()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { history.remove(item.anime.id) }
+    }
+
+    private func resumeSnapshot(_ item: HistoryItem) -> HomeResumeSnapshot {
+        // ReadPosStore deliberately doesn't publish on every page scroll.
+        // Recompute the snapshot on the main window's return to key status.
+        _ = readRefresh
+        if site.isBook, let r = ReadPosStore.shared.get(item.anime.readKey(site: site)), r.c == item.episodeID {
+            if let total = r.n, let page = DesktopHomeLayout.displayPage(index: r.p, count: total) {
+                return HomeResumeSnapshot(fraction: DesktopHomeLayout.resumeFraction(completed: Double(page), total: Double(total)),
+                                          text: "Стр. \(page) из \(total)")
+            }
+            if r.pct > 0 {
+                let fraction = DesktopHomeLayout.resumeFraction(completed: Double(r.pct), total: 100)
+                return HomeResumeSnapshot(fraction: fraction, text: "\(min(100, r.pct))% прочитано")
+            }
+        } else if !site.isBook, let p = progress.get(item.episodeID), p.position > 1 {
+            let fraction = DesktopHomeLayout.resumeFraction(completed: p.position, total: p.duration)
+            if let fraction, fraction >= 0.92, p.finished {
+                return HomeResumeSnapshot(fraction: fraction, text: "Серия просмотрена")
+            }
+            let label = fraction == nil ? formatTime(p.position) : "\(formatTime(p.position)) из \(formatTime(p.duration))"
+            return HomeResumeSnapshot(fraction: fraction, text: label)
+        }
+        return HomeResumeSnapshot(fraction: nil, text: "")
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(site.title)
+                .font(.largeTitle.weight(.bold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if !history.items.isEmpty {
+                Menu {
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label("Очистить историю", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help("Управление историей")
+                .accessibilityLabel("Управление историей")
+            }
+            Button { Task { await refresh() } } label: {
+                HStack(spacing: 7) {
+                    if vm.isLoading { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                    Text(vm.isLoading ? "Обновление…" : "Обновить")
+                }
+                .font(.subheadline.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .disabled(vm.isLoading)
+            .help("Обновить главную")
+        }
+    }
+
+    @ViewBuilder private var lastResume: some View {
+        if let item = history.items.first {
+            Button { openContinue(item.anime) } label: {
+                HomeResumeFeature(item: item, site: site, snapshot: resumeSnapshot(item))
+            }
+            .buttonStyle(.pressable)
+            .contextMenu {
+                Button(role: .destructive) { removeHistory(item) } label: {
+                    Label("Убрать из истории", systemImage: "trash")
                 }
             }
-            .padding(.horizontal, 28)
         }
     }
 
-    @ViewBuilder private var continuePanel: some View {
-        if let h = history.items.first {
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: ranobe ? "Продолжить читать" : "Продолжить смотреть",
-                              action: { confirmClear = true }, actionTitle: "Очистить", inset: 0)
-                Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
-                    .buttonStyle(.pressable)
-            }
-        }
-    }
-
-    @ViewBuilder private var dailyPanel: some View {
+    @ViewBuilder private var daily: some View {
         if let pick = todayPick {
-            TitleLink(anime: pick) { TodayHero(anime: pick) }
-                .buttonStyle(.pressable)
+            TitleLink(anime: pick) { HomeDailyFeature(anime: pick, site: site) }
+                .buttonStyle(.plain)
         }
     }
 
-    @ViewBuilder private var featured: some View {
-        if todayPick != nil && !history.items.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 18) {
-                    continuePanel.frame(minWidth: 350, maxWidth: .infinity, alignment: .leading)
-                    dailyPanel.frame(minWidth: 400, maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private func featured(_ layout: DesktopHomeLayout) -> some View {
+        if !history.items.isEmpty && todayPick != nil {
+            if layout.splitFeatured {
+                let available = CGFloat(layout.contentWidth - 16)
+                HStack(spacing: 16) {
+                    lastResume.frame(width: available * 0.55)
+                    daily.frame(width: available * 0.45)
                 }
-                VStack(alignment: .leading, spacing: 18) {
-                    continuePanel
-                    dailyPanel
-                }
+            } else {
+                VStack(spacing: 12) { lastResume; daily }
             }
         } else if !history.items.isEmpty {
-            continuePanel.frame(maxWidth: 780, alignment: .leading)
+            lastResume.frame(maxWidth: 640, alignment: .leading)
         } else if todayPick != nil {
-            dailyPanel.frame(maxWidth: 900, alignment: .leading)
+            daily.frame(maxWidth: 640, alignment: .leading)
         }
+    }
+
+    @ViewBuilder private func historySection(_ layout: DesktopHomeLayout) -> some View {
+        if history.items.count > 1 {
+            let other = Array(history.items.dropFirst())
+            let extra = max(0, other.count - layout.historyColumns)
+            let displayed = showAllHistory ? other : Array(other.prefix(layout.historyColumns))
+            VStack(alignment: .leading, spacing: 12) {
+                if extra > 0 {
+                    SectionHeader(title: "Ещё в процессе", action: {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.20)) { showAllHistory.toggle() }
+                    }, actionTitle: showAllHistory ? "Свернуть" : "Показать все (\(other.count))", inset: 0)
+                } else {
+                    SectionHeader(title: "Ещё в процессе", inset: 0)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12, alignment: .top),
+                                         count: layout.historyColumns), spacing: 12) {
+                    ForEach(displayed) { item in
+                        HomeHistoryTile(item: item, site: site, snapshot: resumeSnapshot(item),
+                                        open: { openContinue(item.anime) }, remove: { removeHistory(item) })
+                    }
+                }
+            }
+        }
+    }
+
+    private func posterSection(_ title: String, items: [Anime], sort: CatalogFilter.SortOption,
+                               layout: DesktopHomeLayout, freshFeed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: title, action: { router.openCatalog(sort: sort) }, actionTitle: "Все", inset: 0)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0),
+                                                        spacing: CGFloat(DesktopHomeLayout.posterGap), alignment: .top),
+                                     count: layout.posterColumns), spacing: 12) {
+                ForEach(Array(items.prefix(layout.posterColumns))) { anime in
+                    TitleLink(anime: anime) {
+                        HomePosterTile(anime: anime, site: site, freshFeed: freshFeed, status: favStatus(anime))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func rankedSection(_ title: String, items: [Anime], sort: CatalogFilter.SortOption) -> some View {
+        let list = Array(items.prefix(5))
+        return VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: title, action: { router.openCatalog(sort: sort) }, actionTitle: "Все", inset: 0)
+            VStack(spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, anime in
+                    TitleLink(anime: anime) {
+                        HomeRankRow(anime: anime, site: site, rank: index + 1, status: favStatus(anime))
+                    }
+                    .buttonStyle(.plain)
+                    if index < list.count - 1 { Divider().padding(.leading, 50).padding(.trailing, 12) }
+                }
+            }
+            .padding(.vertical, 4)
+            .modifier(HomeSurface())
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private func rankings(_ layout: DesktopHomeLayout) -> some View {
+        let popular = recommendedPopular
+        let top = recommendedTop
+        if !popular.isEmpty || !top.isEmpty {
+            let split = layout.splitRankings && !popular.isEmpty && !top.isEmpty
+            let columns = split ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
+            columns {
+                if !popular.isEmpty {
+                    rankedSection(site.isBook ? "Сейчас читают" : "Сейчас смотрят", items: popular, sort: .views)
+                }
+                if !top.isEmpty {
+                    rankedSection("Лучшее по рейтингу", items: top, sort: .rating)
+                }
+            }
+        }
+    }
+
+    private var loadingNotice: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.secondary)
+            Text(vm.error ?? "").font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Повторить") { Task { await refresh() } }
+                .buttonStyle(.bordered)
+                .disabled(vm.isLoading)
+        }
+        .padding(12)
+        .modifier(HomeSurface())
     }
 
     var body: some View {
         NavigationStack {
-            Group {
+            GeometryReader { geo in
+                let layout = DesktopHomeLayout(viewport: Double(geo.size.width))
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(LibSite.current.title).font(.largeTitle.bold())
-                            Spacer()
-                            Button {
-                                Task { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
-                            } label: {
-                                SwiftUI.Label("Обновить", systemImage: "arrow.clockwise")
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(vm.isLoading)
-                            .help("Обновить главную")
+                    VStack(alignment: .leading, spacing: 24) {
+                        header
+                        if !history.items.isEmpty || todayPick != nil { featured(layout) }
+                        historySection(layout)
+                        if vm.error != nil { loadingNotice }
+                        if !vm.fresh.isEmpty {
+                            posterSection(site.isBook ? "Свежие главы" : "Свежие серии",
+                                          items: vm.fresh, sort: .lastEpisode, layout: layout, freshFeed: true)
                         }
-                        .padding(.horizontal, 28)
-                        .padding(.top, 8)
-
-                        if let e = vm.error, vm.fresh.isEmpty {
-                            VStack(spacing: 12) {
-                                Text(e).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                Button("Повторить") { Task { await vm.load(force: true) } }
+                        rankings(layout)
+                        if !vm.newest.isEmpty {
+                            posterSection("Новинки", items: vm.newest, sort: .newest, layout: layout, freshFeed: false)
+                        }
+                        if (vm.isLoading || !vm.hasLoaded) && !hasFeeds {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                Text("Загрузка главной…").font(.subheadline).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                        }
-
-                        featured
-                        .padding(.horizontal, 28)
-                        .confirmationDialog("Очистить список?", isPresented: $confirmClear, titleVisibility: .visible) {
-                            Button("Очистить всё", role: .destructive) {
-                                withAnimation(reduceMotion ? nil : .default) { history.clear() }
+                            .padding(.vertical, 24)
+                        } else if vm.hasLoaded && !hasFeeds && vm.error == nil && !vm.isLoading {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Нет доступных рекомендаций").font(.headline)
+                                Button("Открыть каталог") { router.openCatalog(sort: .views) }
+                                    .buttonStyle(.bordered)
                             }
-                            Button("Отмена", role: .cancel) {}
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(HomeSurface())
                         }
-
-                        if history.items.count > 1 {
-                            VStack(alignment: .leading, spacing: 10) {
-                                SectionHeader(title: "Ещё в процессе")
-                                // все карточки одинаковые, в карусели; следующая выглядывает краешком
-                                let list = Array(history.items.dropFirst().prefix(12))
-                                let w: CGFloat = 520
-                                HScroll {
-                                    LazyHStack(spacing: 12) {
-                                        ForEach(list) { h in
-                                            ZStack(alignment: .topTrailing) {
-                                                Button { openContinue(h.anime) } label: { ContinueHero(item: h) }
-                                                    .buttonStyle(.pressable)
-                                                Button {
-                                                    Haptics.tap()
-                                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { history.remove(h.anime.id) }
-                                                } label: {
-                                                    Image(systemName: "xmark")
-                                                        .font(.system(size: 11, weight: .bold))
-                                                        .foregroundStyle(.white)
-                                                        .frame(width: 26, height: 26)
-                                                        .background(Color.black.opacity(0.45), in: Circle())
-                                                        .padding(10)
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                            .frame(width: list.count == 1 ? w : w * 0.88)
-                                            .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.9)))
-                                            .contextMenu {
-                                                Button(role: .destructive) { history.remove(h.anime.id) } label: {
-                                                    Label("Убрать из списка", systemImage: "trash")
-                                                }
-                                            }
-                                        }
-                                    }
-                                    .padding(.horizontal, 28)
-                                }
-                            }
-                        }
-
-                        if !vm.fresh.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                SectionHeader(title: ranobe ? "Свежие главы" : "Свежие серии") { router.openCatalog(sort: .lastEpisode) }
-                                poster(Array(vm.fresh.prefix(14)))
-                            }
-                        }
-
-                        if !recommendedPopular.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                SectionHeader(title: ranobe ? "Сейчас читают" : "Сейчас смотрят") { router.openCatalog(sort: .views) }
-                                LazyVStack(spacing: 0) {
-                                    if let first = recommendedPopular.first {
-                                        TitleLink(anime: first) { PopularHero(anime: first) }
-                                            .buttonStyle(.pressable)
-                                            .padding(.bottom, 8)
-                                    }
-                                    // на главной — только первая десятка, весь список открывается в Каталоге
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12, alignment: .top)], spacing: 8) {
-                                        ForEach(Array(recommendedPopular.prefix(10).enumerated()).dropFirst(), id: \.element.id) { i, a in
-                                            TitleLink(anime: a) { AnimeRow(anime: a, rank: i + 1, light: true, status: favStatus(a)) }
-                                                .buttonStyle(.pressable)
-                                        }
-                                    }
-                                    Button { router.openCatalog(sort: .views) } label: {
-                                        HStack(spacing: 6) {
-                                            Text("Весь список")
-                                            Image(systemName: "chevron.right").font(.caption.weight(.bold))
-                                        }
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(Theme.accent)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-                                    }
-                                    .buttonStyle(.pressable)
-                                    .padding(.top, 10)
-                                }
-                                .padding(.horizontal, 28)
-                            }
-                        }
-
-                        // только новые тайтлы: вышедшие главы уже в «Свежих главах» наверху
-                        if !vm.newest.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                SectionHeader(title: "Новинки") { router.openCatalog(sort: .newest) }
-                                wideRail(vm.newest)
-                            }
-                        }
-
-                        if !recommendedTop.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                SectionHeader(title: "Лучшее по рейтингу") { router.openCatalog(sort: .rating) }
-                                rankedRail(Array(recommendedTop.prefix(10)))
-                            }
-                        }
-
-                        if vm.isLoading && vm.fresh.isEmpty { ProgressView().frame(maxWidth: .infinity).padding(.top, 30) }
-                        Color.clear.frame(height: 28)
                     }
-                    .padding(.top, 6)
-                    .frame(maxWidth: 1600)
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, CGFloat(layout.inset))
+                    .padding(.top, 18)
+                    .padding(.bottom, 32)
+                    .frame(width: CGFloat(layout.pageWidth), alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
                 .scrollDismissesKeyboard(.immediately)
-                .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.load(force: true) } }
-                .statusBarBlur()
+                .refreshable { await refresh() }
             }
             .background(AppBackground())
+            .confirmationDialog("Очистить историю?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Очистить всё", role: .destructive) {
+                    withAnimation(reduceMotion ? nil : .default) { history.clear() }
+                    showAllHistory = false
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Тайтлы будут удалены из списка продолжения. Избранное не изменится.")
+            }
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
             .navigationDestination(isPresented: $pushContinue) {
                 if let a = continueAnime {
-                    if ranobe {
-                        NovelDetailView(novel: Novel(a), autoContinue: true)
-                    } else {
-                        DetailView(anime: a, autoContinue: true)
-                    }
+                    if site.isBook { NovelDetailView(novel: Novel(a), autoContinue: true) }
+                    else { DetailView(anime: a, autoContinue: true) }
                 }
             }
             .task { await vm.load() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+                readRefresh &+= 1
+            }
         }
     }
 }

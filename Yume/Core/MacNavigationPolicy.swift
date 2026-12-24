@@ -83,3 +83,44 @@ enum AccentContrast {
         return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05)
     }
 }
+
+/// Geometry for the home dashboard; the available detail pane, not the
+/// physical display, controls columns and margins.
+struct DesktopHomeLayout {
+    static let maxPageWidth: Double = 1320
+    static let posterGap: Double = 14
+    static let historyGap: Double = 12
+
+    let pageWidth: Double
+    let inset: Double
+    let contentWidth: Double
+
+    init(viewport: Double) {
+        let w = viewport.isFinite ? min(max(viewport, 1), Self.maxPageWidth) : 900
+        pageWidth = w
+        inset = min(w / 4, w >= 800 ? 24 : (w >= 480 ? 18 : 12))
+        contentWidth = max(1, w - 2 * inset)
+    }
+
+    var posterColumns: Int {
+        max(1, min(7, Int((contentWidth + Self.posterGap) / (138 + Self.posterGap))))
+    }
+    var posterWidth: Double {
+        (contentWidth - Double(posterColumns - 1) * Self.posterGap) / Double(posterColumns)
+    }
+    var historyColumns: Int {
+        max(1, min(3, Int((contentWidth + Self.historyGap) / (300 + Self.historyGap))))
+    }
+    var splitFeatured: Bool { contentWidth >= 780 }
+    var splitRankings: Bool { contentWidth >= 860 }
+
+    static func resumeFraction(completed: Double, total: Double) -> Double? {
+        guard completed.isFinite, completed >= 0, total.isFinite, total > 0 else { return nil }
+        return min(completed / total, 1)
+    }
+
+    static func displayPage(index: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        return min(max(index, 0), count - 1) + 1
+    }
+}
