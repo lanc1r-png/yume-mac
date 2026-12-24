@@ -117,16 +117,6 @@ struct NovelDetailView: View {
         self.autoContinue = autoContinue
     }
 
-    private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16).opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.6)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
-    }
-
     private var resumePctText: String {
         if let rp = ReadPosStore.shared.get(vm.anime.readKey), rp.pct > 0,
            vm.chapters.indices.contains(resumeIndex), vm.chapters[resumeIndex].id == rp.c {
@@ -238,8 +228,8 @@ struct NovelDetailView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .foregroundStyle(isRead ? Color.secondary : Color.primary)
-                        .frame(width: 46, height: 46)
-                        .background(isRead ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .frame(width: 38, height: 38)
+                        .background(isRead ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(c.name.isEmpty ? "Глава \(c.number)" : c.name)
                             .font(.subheadline)
@@ -265,8 +255,8 @@ struct NovelDetailView: View {
             ChapterDownloadButton(novel: vm.anime, chapters: vm.chapters, chapter: c)
         }
         .padding(10)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1).allowsHitTesting(false) }
         .contextMenu {
             if saved {
                 Button(role: .destructive) { store.remove(novel: vm.anime.id, chapter: c.id) } label: {
@@ -281,7 +271,7 @@ struct NovelDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                TitleHero(cover: vm.anime.largeImageURL, title: vm.anime.displayTitle,
+                TitleHero(cover: vm.anime.largeImageURL ?? vm.anime.imageURL, title: vm.anime.displayTitle,
                           subtitle: (vm.anime.name != nil && vm.anime.name != vm.anime.displayTitle) ? vm.anime.name : nil,
                           pills: novelPills,
                           action: vm.chapters.isEmpty ? nil : AnyView(
@@ -292,16 +282,16 @@ struct NovelDetailView: View {
                                 reader = ReaderStart(id: resumeIndex)
                             }))
 
-                if !(vm.anime.genres ?? []).isEmpty || !(vm.anime.tags ?? []).isEmpty {
-                    GenreStrip(genres: vm.anime.genres ?? [], tags: vm.anime.tags ?? [])
-                }
-
-                if let s = vm.anime.summary, !s.isEmpty { SummaryCard(text: s, expanded: $expanded) }
+                TitleOverview(summary: vm.anime.summary, genres: vm.anime.genres ?? [],
+                              tags: vm.anime.tags ?? [], expanded: $expanded)
 
                 TitleActionsRow(anime: vm.anime) { showComments = true }
 
                 HStack {
                     Text("Главы").font(.title2.bold())
+                    if !vm.chapters.isEmpty {
+                        Text("\(vm.chapters.count)").font(.subheadline).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     if !vm.chapters.isEmpty { downloadMenu }
                     if vm.chapters.count > 1 {
@@ -319,8 +309,14 @@ struct NovelDetailView: View {
                     Text("Нет сети: показаны только скачанные главы.")
                         .font(.footnote).foregroundStyle(Color.orange)
                 }
-                if vm.isLoading { ProgressView() }
-                if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
+                if vm.isLoading { ProgressView().controlSize(.small) }
+                if let e = vm.error {
+                    HStack {
+                        Text(e).foregroundStyle(.secondary).font(.footnote)
+                        Button("Повторить") { Task { await vm.load() } }
+                            .buttonStyle(.bordered)
+                    }
+                }
                 if !vm.isLoading && vm.chapters.isEmpty && vm.error == nil {
                     Text("Глав пока нет").foregroundStyle(.secondary)
                 }
@@ -336,15 +332,17 @@ struct NovelDetailView: View {
                             volumeButton(g.indices)
                         }
                         .padding(.top, 12)
-                        ForEach(reversed ? Array(g.indices.reversed()) : g.indices, id: \.self) { i in
-                            row(i)
+                        AdaptiveList(minWidth: 400) {
+                            ForEach(reversed ? Array(g.indices.reversed()) : g.indices, id: \.self) { i in
+                                row(i)
+                            }
                         }
                     }
                 }
             }
-            .padding(16)
+            .titleDetailColumn()
         }
-        .background(backdrop)
+        .background(AppBackground())
         .safeAreaInset(edge: .bottom) {
             if dl.total > 0 { DownloadBannerView(dl: dl, progress: dl.progress) }
         }

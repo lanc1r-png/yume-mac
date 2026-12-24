@@ -64,6 +64,7 @@ struct SettingsView: View {
     @AppStorage("manga.mode.default") private var mangaMode = "auto"
     @AppStorage("manga.spread.rtl") private var mangaSpreadRTL = true
     @AppStorage("manga.spread.cover") private var mangaSpreadCover = false
+    @AppStorage("manga.spread.binding") private var mangaBookBinding = false
     @AppStorage("manga.tapzones") private var tapZones = true
     @AppStorage("manga.anim") private var mangaAnim = "slide"
     @AppStorage("manga.autobg") private var mangaAutoBG = false
@@ -444,6 +445,8 @@ struct SettingsView: View {
             segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Одна"), ("spread", "Две"), ("scroll", "Лента")])
             rowDivider
             toggleRow("book.pages", "Разворот справа налево", "первая страница справа, вторая слева", $mangaSpreadRTL)
+            rowDivider
+            toggleRow("book.pages", "Книжный переплёт", "мягкая тень между страницами разворота", $mangaBookBinding)
             rowDivider
             toggleRow("doc", "Первая страница отдельно", "для двухстраничного режима", $mangaSpreadCover)
             rowDivider

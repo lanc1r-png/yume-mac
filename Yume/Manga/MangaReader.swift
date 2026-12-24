@@ -68,6 +68,7 @@ struct MangaReaderView: View {
     @AppStorage("manga.spread.rtl") private var spreadRTL = true
     @AppStorage("manga.spread.gap") private var spreadGap = 8.0
     @AppStorage("manga.spread.cover") private var spreadCover = false
+    @AppStorage("manga.spread.binding") private var bookBinding = false
     @AppStorage("manga.anim") private var anim = "slide"
     @AppStorage("manga.autobg") private var gAutoBG = false
     @AppStorage("manga.f.dim") private var gDim = 0.0
@@ -102,7 +103,9 @@ struct MangaReaderView: View {
         })
     }
     private var effectiveRTL: Bool { own ? (prefs.spreadRTL ?? spreadRTL) : spreadRTL }
-    private var effectiveGap: CGFloat { CGFloat(min(max(own ? (prefs.spreadGap ?? spreadGap) : spreadGap, 0), 24)) }
+    private var configuredGap: Double { own ? (prefs.spreadGap ?? spreadGap) : spreadGap }
+    private var effectiveBinding: Bool { own ? (prefs.spreadBinding ?? bookBinding) : bookBinding }
+    private var effectiveGap: CGFloat { DesktopReaderPolicy.spreadGutterWidth(gap: configuredGap, binding: effectiveBinding) }
     private var effectiveCover: Bool { own ? (prefs.spreadCover ?? spreadCover) : spreadCover }
 
     private func spreadBinding<T>(_ path: WritableKeyPath<MangaTitlePrefs, T?>, _ global: Binding<T>) -> Binding<T> {
@@ -147,6 +150,7 @@ struct MangaReaderView: View {
                         prefs.speed = autoSpeed; prefs.dim = gDim; prefs.warm = gWarm; prefs.gray = gGray
                         prefs.readingMode = defaultMode
                         prefs.spreadRTL = spreadRTL; prefs.spreadGap = spreadGap; prefs.spreadCover = spreadCover
+                        prefs.spreadBinding = bookBinding
                     }
                     prefs.enabled = on
                 })
@@ -450,13 +454,23 @@ struct MangaReaderView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let slot = DesktopReaderPolicy.spreadSlot(viewport: geo.size, gap: effectiveGap)
-                HStack(spacing: effectiveGap) {
+                let commonHeight = visual.map { id -> CGFloat in
+                    let ratio = pages[id].ratio > 0 && pages[id].ratio.isFinite ? pages[id].ratio : 1.5
+                    return min(slot.height, spreadWidth(pages[id], slot: slot) * ratio)
+                }.min() ?? slot.height
+                HStack(spacing: 0) {
                     ForEach(visual.indices, id: \.self) { position in
                         let id = visual[position]
                         spreadPage(id, slot: position, slots: visual.count)
                             .frame(width: spreadWidth(pages[id], slot: slot), height: slot.height)
                             .clipped()
                             .id(id)
+                        if position == 0, effectiveGap > 0 {
+                            MangaSpreadGutter(binding: effectiveBinding)
+                                .frame(width: effectiveGap, height: commonHeight)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -657,13 +671,14 @@ struct MangaReaderView: View {
                 } label: {
                     Label(effectiveRTL ? "Переключить слева направо" : "Переключить справа налево", systemImage: "arrow.left.arrow.right")
                 }
+                Toggle("Книжный переплёт", isOn: spreadBinding(\.spreadBinding, $bookBinding))
                 Menu("Зазор между страницами") {
                     ForEach([0, 4, 8, 16, 24], id: \.self) { gap in
                         Button {
                             spreadBinding(\.spreadGap, $spreadGap).wrappedValue = Double(gap)
                         } label: {
                             let name = gap == 0 ? "Без зазора" : "\(gap) пт"
-                            if effectiveGap == CGFloat(gap) { Label(name, systemImage: "checkmark") }
+                            if configuredGap == Double(gap) { Label(name, systemImage: "checkmark") }
                             else { Text(name) }
                         }
                     }
@@ -987,6 +1002,7 @@ struct MangaReaderView: View {
             MangaReaderSettings(mode: readingModeBinding, own: ownBinding,
                                 spreadRTL: spreadBinding(\.spreadRTL, $spreadRTL),
                                 spreadGap: spreadBinding(\.spreadGap, $spreadGap),
+                                bookBinding: spreadBinding(\.spreadBinding, $bookBinding),
                                 spreadCover: spreadBinding(\.spreadCover, $spreadCover),
                                 anim: bind(\.anim, $anim), autoBG: bind(\.autoBG, $gAutoBG),
                                 autoNext: bind(\.autoNext, $autoNext), speed: bind(\.speed, $autoSpeed),

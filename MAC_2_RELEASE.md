@@ -45,6 +45,15 @@ Existing offline features remain legacy and must not be presented as the complet
 - Click an unavailable page or background to reveal controls; page and chapter loading/error placeholders offer explicit menu recovery. Retry is available after failure or eight seconds of waiting, and chapter loading also offers Close. F, H (show menus) and Escape remain usable during loading; image retries respect existing request coalescing.
 - Added deterministic tests for page-turn boundaries, including first/final pairs, odd chapter lengths, one-page chapters and absent next chapters. Actual build, gestures, visual contrast and network interruption recovery need Mac verification.
 
+## RC2 — optional book binding and desktop title detail (stage 06)
+
+- Add an optional neutral book-spine gradient for actual two-page spreads only. It occupies the gutter rather than overlaying page images, never changes their aspect ratio, and uses the shorter visible page height. Ordinary spacing is unchanged when disabled; enabling binding uses at least 6 pt and respects the selected larger gap. Default off.
+- Toggle in general manga settings, in the reader's global or per-title settings (live preview), or in the quick reading-mode menu. The new optional per-title field preserves old preferences and global inheritance.
+- Shared anime/manga/ranobe title detail header uses proportional posters, compact text and metadata, a content-sized primary action, and a subtle cover tint limited to the header. Main content is capped at 1120 pt, with a neutral background. Long title text wraps without overlapping actions.
+- Description and tag sections use two columns when space permits, collapsing to one on narrower windows. Genre and tag links remain functional, with a reveal action for additional tags and an expand action for descriptions that actually exceed the collapsed height.
+- Chapters grouped by volume and episodes adapt to one or two compact columns. Existing resume, player/reader, comments, related titles, bookmark, favorite, quick access, downloads and chapter sorting actions remain routed as before. Loading errors expose retry.
+- Tests cover gutter clamping, binding's minimum width and missing old preferences. Verify the actual Swift build and UI on macOS, especially narrow/large windows, long descriptions/titles, sorting and downloads, unequal-height pages, toggle scoping, and setting persistence.
+
 ## Install after the required CI checks succeed
 
 Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.

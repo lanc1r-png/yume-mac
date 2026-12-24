@@ -69,6 +69,12 @@ enum DesktopReaderPolicy {
         return rightToLeft ? Array(pages.reversed()) : pages
     }
 
+    /// The seam is drawn exclusively inside the gutter, never over the artwork.
+    static func spreadGutterWidth(gap: Double, binding: Bool) -> CGFloat {
+        let clamped = gap.isFinite ? min(max(gap, 0), 24) : 8
+        return CGFloat(binding ? max(6, clamped) : clamped)
+    }
+
     static func spreadSlot(viewport: CGSize, gap: CGFloat) -> CGSize {
         CGSize(width: max(1, (viewport.width - max(0, gap)) / 2), height: max(1, viewport.height))
     }
@@ -131,4 +137,5 @@ struct MangaTitlePrefs: Codable, Equatable {
     var spreadRTL: Bool? = nil
     var spreadGap: Double? = nil
     var spreadCover: Bool? = nil
+    var spreadBinding: Bool? = nil
 }

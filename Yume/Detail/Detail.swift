@@ -90,17 +90,6 @@ struct DetailView: View {
         return "Смотреть"
     }
 
-    private var backdrop: some View {
-        ZStack {
-            Theme.base
-            BlurredCover(url: vm.anime.imageURL, radius: 16)
-                .opacity(0.55)
-            CoverTintLayer(url: vm.anime.imageURL, strength: 0.6)
-            LinearGradient(colors: [.clear, Theme.base.opacity(0.85), Theme.base], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -110,11 +99,8 @@ struct DetailView: View {
                           action: vm.episodes.isEmpty ? nil : AnyView(
                             PrimaryActionButton(icon: "play.fill", title: continueTitle) { openContinue() }))
 
-                if !(vm.anime.genres ?? []).isEmpty || !(vm.anime.tags ?? []).isEmpty {
-                    GenreStrip(genres: vm.anime.genres ?? [], tags: vm.anime.tags ?? [])
-                }
-
-                if let s = vm.anime.summary, !s.isEmpty { SummaryCard(text: s, expanded: $expanded) }
+                TitleOverview(summary: vm.anime.summary, genres: vm.anime.genres ?? [],
+                              tags: vm.anime.tags ?? [], expanded: $expanded)
 
                 TitleActionsRow(anime: vm.anime) { showComments = true }
 
@@ -122,12 +108,18 @@ struct DetailView: View {
                     Text("Серии").font(.title2.bold())
                     if !vm.episodes.isEmpty { Text("\(vm.episodes.count)").font(.subheadline).foregroundStyle(.secondary) }
                 }
-                if vm.isLoading { ProgressView() }
-                if let e = vm.error { Text(e).foregroundStyle(.red).font(.footnote) }
+                if vm.isLoading { ProgressView().controlSize(.small) }
+                if let e = vm.error {
+                    HStack {
+                        Text(e).foregroundStyle(.secondary).font(.footnote)
+                        Button("Повторить") { Task { await vm.load() } }
+                            .buttonStyle(.bordered)
+                    }
+                }
                 if !vm.isLoading && vm.episodes.isEmpty && vm.error == nil {
                     Text("Серий пока нет").foregroundStyle(.secondary)
                 }
-                AdaptiveList(minWidth: 340) {
+                AdaptiveList(minWidth: 400) {
                     ForEach(vm.episodes) { ep in
                         let pr = progress.get(ep.id)
                         Button { selected = ep } label: {
@@ -135,8 +127,8 @@ struct DetailView: View {
                                 Text(ep.number ?? "–")
                                     .font(.subheadline.bold())
                                     .foregroundStyle(pr != nil ? Color.secondary : Color.primary)
-                                    .frame(width: 44, height: 44)
-                                    .background(pr != nil ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .frame(width: 38, height: 38)
+                                    .background(pr != nil ? Color.gray.opacity(0.22) : Theme.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text((ep.name?.isEmpty == false ? ep.name! : "Серия \(ep.number ?? "")"))
                                         .font(.subheadline)
@@ -157,16 +149,16 @@ struct DetailView: View {
                                     .foregroundStyle(pr != nil ? Color.gray : Theme.accent)
                             }
                             .padding(10)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1).allowsHitTesting(false) }
                         }
                         .buttonStyle(.pressable)
                     }
                 }
             }
-            .padding(16)
+            .titleDetailColumn()
         }
-        .background(backdrop)
+        .background(AppBackground())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navBar)

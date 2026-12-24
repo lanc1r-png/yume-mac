@@ -51,16 +51,22 @@ struct DesktopReaderPolicyTests {
         precondition(p.spreads(ratios: [0]) == [0...0])
         precondition(p.spread(containing: 5, in: ordinary) == nil)
         precondition(p.spreadSlot(viewport: window, gap: 8) == CGSize(width: 596, height: 800))
-        // Old title preferences were serialized without the four RC2 fields.
+        precondition(p.spreadGutterWidth(gap: 0, binding: false) == 0)
+        precondition(p.spreadGutterWidth(gap: 0, binding: true) == 6)
+        precondition(p.spreadGutterWidth(gap: 16, binding: true) == 16)
+        precondition(p.spreadGutterWidth(gap: 100, binding: true) == 24)
+        precondition(p.spreadGutterWidth(gap: .nan, binding: false) == 8)
+        // Old title preferences were serialized without the optional RC2 fields.
         let oldJSON = Data(#"{"enabled":true,"anim":"book","autoBG":true,"autoNext":false,"speed":120,"dim":0.2,"warm":0.1,"gray":false}"#.utf8)
         let oldPrefs = try! JSONDecoder().decode(MangaTitlePrefs.self, from: oldJSON)
         precondition(oldPrefs.enabled && oldPrefs.anim == "book" && oldPrefs.speed == 120)
-        precondition(oldPrefs.readingMode == nil && oldPrefs.spreadRTL == nil && oldPrefs.spreadGap == nil && oldPrefs.spreadCover == nil)
+        precondition(oldPrefs.readingMode == nil && oldPrefs.spreadRTL == nil && oldPrefs.spreadGap == nil && oldPrefs.spreadCover == nil && oldPrefs.spreadBinding == nil)
         var newPrefs = oldPrefs
         newPrefs.readingMode = "spread"
         newPrefs.spreadRTL = false
         newPrefs.spreadGap = 12
         newPrefs.spreadCover = true
+        newPrefs.spreadBinding = true
         let restoredPrefs = try! JSONDecoder().decode(MangaTitlePrefs.self, from: JSONEncoder().encode(newPrefs))
         precondition(restoredPrefs == newPrefs)
         precondition(p.pagedTurn(from: 4, delta: 1, count: 5, spreadPlan: ordinary, hasNextChapter: true) == .nextChapter)

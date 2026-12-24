@@ -524,11 +524,31 @@ struct GrayIf: ViewModifier {
     }
 }
 
+/// Neutral paper-edge gradient limited to the empty space between two pages.
+struct MangaSpreadGutter: View {
+    let binding: Bool
+    var body: some View {
+        if binding {
+            LinearGradient(stops: [
+                .init(color: Color(white: 0.49), location: 0),
+                .init(color: Color(white: 0.25), location: 0.17),
+                .init(color: Color(white: 0.075), location: 0.45),
+                .init(color: Color(white: 0.065), location: 0.55),
+                .init(color: Color(white: 0.25), location: 0.83),
+                .init(color: Color(white: 0.49), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+        } else {
+            Color.clear
+        }
+    }
+}
+
 struct MangaReaderSettings: View {
     @Binding var mode: String
     @Binding var own: Bool
     @Binding var spreadRTL: Bool
     @Binding var spreadGap: Double
+    @Binding var bookBinding: Bool
     @Binding var spreadCover: Bool
     @Binding var anim: String
     @Binding var autoBG: Bool
@@ -634,7 +654,7 @@ struct MangaReaderSettings: View {
     }
 
     private var spreadPreview: some View {
-        HStack(spacing: CGFloat(spreadGap)) {
+        HStack(spacing: 0) {
             ForEach(spreadRTL ? [2, 1] : [1, 2], id: \.self) { number in
                 VStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.20))
@@ -645,6 +665,10 @@ struct MangaReaderSettings: View {
                 .frame(width: 56, height: 84)
                 .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1))
+                if number == (spreadRTL ? 2 : 1) {
+                    MangaSpreadGutter(binding: bookBinding)
+                        .frame(width: DesktopReaderPolicy.spreadGutterWidth(gap: spreadGap, binding: bookBinding), height: 84)
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -723,6 +747,11 @@ struct MangaReaderSettings: View {
                             .padding(.bottom, 12)
                             Divider()
                             slider("arrow.left.and.right", .indigo, "Зазор между страницами", $spreadGap, 0...24, "\(Int(spreadGap)) пт")
+                            Divider()
+                            toggle("book.pages", .purple, "Книжный переплёт", $bookBinding)
+                            if bookBinding {
+                                note("Мягкая тень только в зазоре, без изменения рисунка. Минимальный зазор — 6 пт даже при выборе 0.")
+                            }
                             Divider()
                             toggle("doc", .teal, "Первая страница отдельно", $spreadCover)
                             Divider()
