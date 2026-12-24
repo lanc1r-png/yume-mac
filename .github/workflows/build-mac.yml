@@ -36,7 +36,7 @@ jobs:
             build 2>&1 | tee build.log
       - name: Validate bundle and ad-hoc sign
         run: bash ci/package-mac.sh --sign-only
-      - name: Required launch smoke (three platforms)
+      - name: Required launch smoke (settings and platform routes)
         run: bash ci/smoke-launch.sh
       - name: Package verified app and SHA-256
         run: bash ci/package-mac.sh

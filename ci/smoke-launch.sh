@@ -15,9 +15,12 @@ cleanup() {
 trap cleanup EXIT
 
 run_case() {
-  local platform="$1" route="$2" log="launch-$1-$2.log"
-  echo "Testing platform=$platform route=$route" | tee -a "$LOG"
-  YUME_CI_SMOKE=1 "$BIN" -set.platform "$platform" -debug.tab "$route" > "$log" 2>&1 &
+  local platform="$1" route="$2" section="${3:-}"
+  local log="launch-$platform-$route${section:+-$section}.log"
+  local args=(-set.platform "$platform" -debug.tab "$route")
+  if [[ -n "$section" ]]; then args+=(-debug.settings.section "$section"); fi
+  echo "Testing platform=$platform route=$route section=$section" | tee -a "$LOG"
+  YUME_CI_SMOKE=1 "$BIN" "${args[@]}" > "$log" 2>&1 &
   pid=$!
   local deadline=$((SECONDS + 30))
   while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 1; done
@@ -34,8 +37,20 @@ run_case() {
     echo "FAIL: exit=$code or real RootView readiness marker missing" | tee -a "$LOG"
     return 1
   fi
+  if [[ -n "$section" ]]; then
+    grep -Fq "YUME_QA_SETTINGS section=$section" "$log" || { echo "FAIL: settings section missing" | tee -a "$LOG"; return 1; }
+  fi
+  if [[ "$section" == manga ]]; then
+    grep -Fq "YUME_QA_STRIP_QUALITY_OK" "$log" || { echo "FAIL: tall strip decode" | tee -a "$LOG"; return 1; }
+  fi
+  if [[ "$section" == playback ]]; then
+    grep -Fq "YUME_QA_PLAYER_CHROME_OK" "$log" || { echo "FAIL: player chrome restoration" | tee -a "$LOG"; return 1; }
+  fi
   echo "PASS: visible window, main actor, normal quit" | tee -a "$LOG"
 }
-run_case anime 4
+run_case anime 4 playback
+run_case manga 4 manga
+run_case ranobe 4 novel
+run_case anime 4 appearance
 run_case manga 6
 run_case ranobe 7

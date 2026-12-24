@@ -95,6 +95,16 @@ struct DesktopReaderPolicyTests {
         precondition(p.stripStep(offset: 0, viewport: 1000, document: 500, forward: true, hasNextChapter: true) == .nextChapter)
         let anchor = p.stripZoomAnchor(frame: CGRect(x: 0, y: -500, width: 700, height: 2000), viewport: 1000, widthRatio: 1.5)
         precondition(abs(anchor - 0.4625) < 0.0001)
+        let finalFrame = CGRect(x: 0, y: -900, width: 720, height: 1700)
+        precondition(p.stripEndReached(lastFrame: finalFrame, viewport: 800, ready: true))
+        precondition(!p.stripEndReached(lastFrame: finalFrame, viewport: 800, ready: false))
+        precondition(!p.stripEndReached(lastFrame: nil, viewport: 800, ready: true))
+        precondition(!p.stripEndReached(lastFrame: CGRect(x: 0, y: -500, width: 720, height: 2000), viewport: 800, ready: true))
+        precondition(!p.stripEndReached(lastFrame: CGRect(x: 0, y: -900, width: 720, height: 800), viewport: 800, ready: true))
+        precondition(p.stripOffset(origin: 200, document: 5000, viewport: 1000, flipped: true) == 200)
+        precondition(p.stripOffset(origin: 200, document: 5000, viewport: 1000, flipped: false) == 3800)
+        precondition(p.stripOffset(origin: 3800, document: 5000, viewport: 1000, flipped: false) == 200)
+        precondition(p.stripOffset(origin: 5, document: 100, viewport: 500, flipped: false) == 0)
         print("Desktop reader policy tests passed")
     }
 }

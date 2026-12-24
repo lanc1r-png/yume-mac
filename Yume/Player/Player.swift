@@ -175,6 +175,30 @@ private final class AnimeWindowState: ObservableObject {
         for (type, hidden) in saved.buttons { window.standardWindowButton(type)?.isHidden = hidden }
     }
 
+    /// CI-only check of the actual chrome snapshot and restoration, without opening a Space.
+    static func verifyChromeRoundTrip() -> Bool {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                         backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        let controller = AnimeWindowState()
+        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let originalButtons = buttons.map { w.standardWindowButton($0)?.isHidden }
+        let originalSize = w.styleMask.contains(.fullSizeContentView)
+        let originalTitle = w.titleVisibility
+        let originalTransparent = w.titlebarAppearsTransparent
+        controller.hideChrome(w)
+        let hidden = w.styleMask.contains(.fullSizeContentView) &&
+            w.titleVisibility == .hidden && w.titlebarAppearsTransparent &&
+            buttons.allSatisfy { w.standardWindowButton($0)?.isHidden != false }
+        controller.restoreChrome(w)
+        return hidden && w.styleMask.contains(.fullSizeContentView) == originalSize &&
+            w.titleVisibility == originalTitle &&
+            w.titlebarAppearsTransparent == originalTransparent &&
+            buttons.map { w.standardWindowButton($0)?.isHidden } == originalButtons
+    }
+
     func activity() {
         lastActivity = ProcessInfo.processInfo.systemUptime
         if !visible { visible = true }
@@ -1493,3 +1517,7 @@ struct PlayerScreen: View {
         .onDisappear { vm.stop() }
     }
 }
+
+#if os(macOS)
+@MainActor func verifyDesktopPlayerChrome() -> Bool { AnimeWindowState.verifyChromeRoundTrip() }
+#endif

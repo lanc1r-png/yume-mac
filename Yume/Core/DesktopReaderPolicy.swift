@@ -136,6 +136,26 @@ enum DesktopReaderPolicy {
         return .scroll(min(max(0, current + (forward ? 1 : -1) * viewport * 0.88), limit))
     }
 
+    /// SwiftUI's lazy stack may temporarily estimate the document height.
+    /// Never finish a chapter until the actual final image is visible/loaded
+    /// and its bottom edge fits in the viewport.
+    static func stripEndReached(lastFrame: CGRect?, viewport: CGFloat, ready: Bool) -> Bool {
+        guard ready, viewport.isFinite, viewport > 0, let frame = lastFrame,
+              frame.height.isFinite, frame.height > 0,
+              frame.minY.isFinite, frame.maxY.isFinite else { return false }
+        return frame.maxY > 0 && frame.minY < viewport && frame.maxY <= viewport + 2
+    }
+
+    /// Convert between native clip coordinates and a top-origin reading offset.
+    /// NSScrollView document views may use either orientation.
+    static func stripOffset(origin: CGFloat, document: CGFloat, viewport: CGFloat, flipped: Bool) -> CGFloat {
+        guard origin.isFinite, document.isFinite, viewport.isFinite,
+              document > 0, viewport > 0 else { return 0 }
+        let limit = max(0, document - viewport)
+        let clamped = min(max(origin, 0), limit)
+        return flipped ? clamped : limit - clamped
+    }
+
     static func stripZoomAnchor(frame: CGRect, viewport: CGFloat, widthRatio: CGFloat) -> CGFloat {
         guard frame.height > 0, viewport > 0, widthRatio.isFinite, widthRatio > 0 else { return 0 }
         let readingLine = viewport * 0.35

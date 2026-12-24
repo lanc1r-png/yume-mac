@@ -99,3 +99,11 @@ Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the arti
 - Gatekeeper, clean quit, no crash logs. Do not mark the RC production-validated until these checks pass.
 
 CI smoke tests do not exercise external services, streaming, real-user data migration or actual desktop interaction. This branch is a draft PR; main is not merged or published by this work.
+
+## RC2 — final hardening and acceptance (stage 08)
+
+- Webtoon chapter end now requires the visible, decoded final source image, not just the temporary estimated scroll-document bottom. Auto-scroll readiness follows mounted pages as well as the cache. Forward scrolling uses normalized top-origin coordinates; the last page is persisted before completion. Speculative prefetch builds only a bounded window, not the entire chapter.
+- Reader regression tests cover incomplete final images, nonvisible frames, native scroll orientation and short documents. Isolated launch QA additionally opens the actual playback, manga, novel and appearance settings sections, checks an in-memory 20,000-pixel-tall synthetic image and tests player native-window chrome hide/restore. These are not real fullscreen Space, streaming or live webtoon interaction tests.
+- Local release build: quit the previous app, update this branch with a fast-forward pull, then run `bash ci/build-local.sh --open`. The script runs foundation suites, generates the project, compiles Release, validates and ad-hoc signs the app before launching. It does not overwrite the installed app or clear data. Omit `--open` to build without launching.
+- Final manual gate: test manga spreads in both directions and chapter boundaries; test a slow/missing last page and recovery; verify native-resolution webtoon zoom, down/up keys and resume; enter and exit video fullscreen with F/Escape and the green window button without resetting playback; check settings persistence after relaunch and main-window resizing. Preserve real account data and test destructive actions only on copies.
+- Deferred: cross-device synchronization (Supabase or another selected provider), additional download/storage improvements, widgets and any follow-up performance profiling. Not part of this stabilization gate. No production publication or merge into main until manual approval.

@@ -178,14 +178,6 @@ struct MangaReaderView: View {
     private var readKey: Int { novel.readKey(site: networkSite) }
     private var prefsSuffix: String { "\(networkSite.key).\(novel.id)" }
     private var activeChapter: Bool { loadedChapterID == chapter?.id && !loading && !pages.isEmpty }
-    private var renderedPages: [MangaPage] {
-        let paired = doublePage ? Set(spreadPlan.filter { $0.lowerBound != $0.upperBound }.flatMap { Array($0) }) : Set<Int>()
-        if vertical { return pages.map { $0.renderedStrip() } }
-        return pages.map { p in
-            let size = paired.contains(p.id) ? DesktopReaderPolicy.spreadSlot(viewport: viewport, gap: effectiveGap) : viewport
-            return p.rendered(viewport: size, scale: displayScale, fit: !vertical && !widthFillActive)
-        }
-    }
     private var visionRenderedPages: [MangaPage] {
         pages.map { $0.rendered(viewport: viewport, scale: displayScale, fit: true) }
     }
@@ -241,6 +233,7 @@ struct MangaReaderView: View {
         pendingPage = nil
         stripZoomTarget = nil
         scroller.stripFrames = [:]
+        scroller.readyStripPages.removeAll()
         scroller.scrollView = nil
         pages = []
         current = 0
@@ -276,9 +269,15 @@ struct MangaReaderView: View {
         let hi = min(lo + 1, pages.count - 1)
         for k in lo...hi {
             let p = render(pages[k])
-            if ImageCache.shared.object(forKey: p.cacheKey) == nil { return false }
+            if !scroller.readyStripPages.contains(k) && ImageCache.shared.object(forKey: p.cacheKey) == nil { return false }
         }
         return true
+    }
+
+    private var stripAtRealEnd: Bool {
+        guard let last = pages.last, let sv = scroller.scrollView else { return false }
+        return DesktopReaderPolicy.stripEndReached(lastFrame: scroller.stripFrames[last.id],
+            viewport: sv.contentView.bounds.height, ready: scroller.readyStripPages.contains(last.id))
     }
 
     private func setAuto(_ on: Bool) {
@@ -287,19 +286,20 @@ struct MangaReaderView: View {
             scroller.speed = CGFloat(effSpeed)
             scroller.canAdvance = { activeChapter && pendingPage == nil && stripZoomTarget == nil && !showSettings && !showComments && !showChapters && pagesReady() }
             scroller.onEnd = {
-                guard activeChapter else { return false }
+                guard activeChapter, stripAtRealEnd else { return false }
                 let chapterID = chapter?.id
                 autoAdvanceTask?.cancel()
                 autoAdvanceTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
                     guard !Task.isCancelled, autoOn, chapter?.id == chapterID,
-                          scroller.isAtBottom, !showComments, !showSettings, !showChapters else {
+                          scroller.isAtBottom, stripAtRealEnd, !showComments, !showSettings, !showChapters else {
                         scroller.rearmEnd()
                         return
                     }
                     if effAutoNext && index + 1 < chapters.count {
-                        go(1)
+                        selectChapter(index + 1, completedCurrent: true)
                     } else {
+                        persistPos(at: pages.count - 1)
                         setAuto(false)
                         chromeHidden = false
                     }
@@ -353,21 +353,23 @@ struct MangaReaderView: View {
     /// Only a small sliding window of decoded images and speculative disk requests.
     private func preload(from start: Int) {
         preloadTask?.cancel()
-        let list = renderedPages
         let anchor = doublePage ? (DesktopReaderPolicy.spread(containing: start, in: spreadPlan)?.lowerBound ?? start) : start
-        let plan = DesktopReaderPolicy.prefetch(page: anchor, count: list.count, expensive: DownloadManager.shared.expensive)
+        let plan = DesktopReaderPolicy.prefetch(page: anchor, count: pages.count, expensive: DownloadManager.shared.expensive)
         let near = vertical ? Array(plan.near.prefix(2)) : plan.near
         let disk = vertical ? Array(plan.near.dropFirst(2)) + plan.disk : plan.disk
+        // Only render the small prefetch window, not a copy of the entire chapter.
+        let nearPages = near.map { render(pages[$0]) }
+        let diskPages = disk.map { render(pages[$0]) }
         preloadTask = Task {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
-            for id in near {
+            for page in nearPages {
                 guard !Task.isCancelled else { return }
-                _ = await MangaImageStore.shared.image(for: list[id])
+                _ = await MangaImageStore.shared.image(for: page)
             }
-            for id in disk {
+            for page in diskPages {
                 guard !Task.isCancelled else { return }
-                await MangaImageStore.shared.warm(list[id])
+                await MangaImageStore.shared.warm(page)
             }
         }
     }
@@ -397,24 +399,24 @@ struct MangaReaderView: View {
         guard let sv = scroller.scrollView, let doc = sv.documentView else { return }
         if autoOn { setAuto(false) }
         let clip = sv.contentView
-        let action = DesktopReaderPolicy.stripStep(offset: clip.bounds.origin.y,
+        guard let readingOffset = scroller.readingOffset else { return }
+        let action = DesktopReaderPolicy.stripStep(offset: readingOffset,
             viewport: clip.bounds.height, document: doc.frame.height, forward: dir > 0,
             hasNextChapter: chapters.indices.contains(index + 1))
         switch action {
         case .stay: return
         case .nextChapter:
             // Do not skip a failed/unloaded final page.
-            guard let last = pages.last, ImageCache.shared.object(forKey: render(last).cacheKey) != nil else { revealChrome(); return }
+            guard stripAtRealEnd else { revealChrome(); return }
             selectChapter(index + 1, completedCurrent: true)
         case .finished:
-            guard let last = pages.last, ImageCache.shared.object(forKey: render(last).cacheKey) != nil else { revealChrome(); return }
+            guard stripAtRealEnd else { revealChrome(); return }
             persistPos(at: pages.count - 1)
             chapterEndNotice = true
         case .scroll(let y):
             chapterEndNotice = false
             // Direct clip scrolling is deterministic even for rapid key repeats.
-            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
-            sv.reflectScrolledClipView(clip)
+            scroller.scroll(toReadingOffset: y)
         }
     }
 
@@ -576,7 +578,13 @@ struct MangaReaderView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(pages) { p in
-                            MangaPageView(page: render(p), vertical: true, autoBG: effAutoBG, onTap: handleTap, onUnavailableTap: revealChrome)
+                            let generation = loadGeneration
+                            MangaPageView(page: render(p), vertical: true, autoBG: effAutoBG, onTap: handleTap,
+                                          onUnavailableTap: revealChrome, onStripReady: { ready in
+                                guard loadGeneration == generation else { return }
+                                if ready { scroller.readyStripPages.insert(p.id) }
+                                else { scroller.readyStripPages.remove(p.id) }
+                            })
                                 .id(p.id)
                                 .background(GeometryReader { frame in
                                     Color.clear.preference(key: DesktopPageFrames.self,
@@ -1060,6 +1068,7 @@ struct MangaReaderView: View {
                 else { pendingPage = nil; scrollPage = 0 }
             } else {
                 pendingPage = nil
+                scroller.readyStripPages.removeAll()
                 stripZoomTarget = nil
                 current = DesktopReaderPolicy.clamp(scrollPage, count: pages.count)
                 if autoOn { setAuto(false) }
@@ -1239,6 +1248,7 @@ struct MangaReaderView: View {
         pendingPage = nil
         stripZoomTarget = nil
         scroller.stripFrames = [:]
+        scroller.readyStripPages.removeAll()
         let saved = ReadPosStore.shared.get(readKey)
         do {
             let result = try await MangaService.pages(slug: slug, chapter: ch, novelID: novel.id, site: networkSite)

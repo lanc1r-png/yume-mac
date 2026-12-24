@@ -23,6 +23,8 @@ struct MangaPageView: View {
     var onSwipeUp: (() -> Void)? = nil
     var onTurn: ((Int) -> Void)? = nil
     var onUnavailableTap: (() -> Void)? = nil
+    /// A visible page can outlive its NSCache entry. Report actual presentation.
+    var onStripReady: ((Bool) -> Void)? = nil
     @State private var image: UIImage?
     @State private var stripTiles: [CGImage] = []
     @State private var failed = false
@@ -77,7 +79,7 @@ struct MangaPageView: View {
         .background(autoBG ? (bg ?? Color.clear) : Color.clear)
         .task(id: "\(page.cacheKey)-\(attempt)-\(autoBG)") { await load() }
         .onDisappear {
-            if vertical { image = nil; stripTiles = []; bg = nil }
+            if vertical { onStripReady?(false); image = nil; stripTiles = []; bg = nil }
         }
     }
 
@@ -199,6 +201,7 @@ struct MangaPageView: View {
                 stripTiles = tiles
             }
             image = img
+            onStripReady?(true)
             if autoBG {
                 let color = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
                 guard !Task.isCancelled else { return }
@@ -209,7 +212,7 @@ struct MangaPageView: View {
         guard !Task.isCancelled else { return }
         let message = await MangaImageStore.shared.note(for: page)
         guard !Task.isCancelled else { return }
-        if image == nil { note = message; failed = true }
+        if image == nil { note = message; failed = true; onStripReady?(false) }
     }
 }
 
@@ -1109,10 +1112,24 @@ struct ScrollFinder: UIViewRepresentable {
 final class AutoScroller {
     weak var scrollView: NSScrollView? {
         didSet {
-            if scrollView !== oldValue { atEnd = false; pos = scrollView?.contentView.bounds.origin.y ?? 0 }
+            if scrollView !== oldValue { atEnd = false; pos = readingOffset ?? 0 }
         }
     }
     var stripFrames: [Int: CGRect] = [:]
+    var readyStripPages: Set<Int> = []
+    var readingOffset: CGFloat? {
+        guard let sv = scrollView, let doc = sv.documentView else { return nil }
+        return DesktopReaderPolicy.stripOffset(origin: sv.contentView.bounds.origin.y,
+            document: doc.frame.height, viewport: sv.contentView.bounds.height, flipped: doc.isFlipped)
+    }
+    func scroll(toReadingOffset value: CGFloat) {
+        guard let sv = scrollView, let doc = sv.documentView else { return }
+        let clip = sv.contentView
+        let y = DesktopReaderPolicy.stripOffset(origin: value, document: doc.frame.height,
+                                                viewport: clip.bounds.height, flipped: doc.isFlipped)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        sv.reflectScrolledClipView(clip)
+    }
     var speed: CGFloat = 60
     var canAdvance: () -> Bool = { true }
     /// Возвращает true, если конец главы обработан; иначе проверка повторится.
@@ -1128,7 +1145,7 @@ final class AutoScroller {
         guard timer == nil else { return }
         atEnd = false
         last = 0
-        pos = scrollView?.contentView.bounds.origin.y ?? 0
+        pos = readingOffset ?? 0
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -1144,7 +1161,8 @@ final class AutoScroller {
 
     var isAtBottom: Bool {
         guard let sv = scrollView, let doc = sv.documentView else { return false }
-        return sv.contentView.bounds.maxY >= doc.frame.height - 2
+        guard let offset = readingOffset else { return false }
+        return offset >= max(0, doc.frame.height - sv.contentView.bounds.height) - 2
     }
 
     func rearmEnd() { atEnd = false }
@@ -1154,6 +1172,9 @@ final class AutoScroller {
         canAdvance = { false }
         onEnd = { true }
         onBlocked = { _ in }
+        readyStripPages.removeAll()
+        stripFrames.removeAll()
+        scrollView = nil
     }
 
     private func tick() {
@@ -1171,8 +1192,8 @@ final class AutoScroller {
             if !blocked { blocked = true; onBlocked(true) }
             return
         }
-        let maxY = total - viewport
-        let cur = clip.bounds.origin.y
+        let maxY = max(0, total - viewport)
+        guard let cur = readingOffset else { return }
         if total > 0, cur >= maxY - 1 {
             if !atEnd, onEnd() { atEnd = true }
             return
@@ -1181,7 +1202,6 @@ final class AutoScroller {
         // Если пользователь сам прокрутил, продолжаем с его места.
         if abs(cur - pos) > 3 { pos = cur }
         pos = min(pos + speed * CGFloat(dt), max(maxY, 0))
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: pos))
-        sv.reflectScrolledClipView(clip)
+        scroll(toReadingOffset: pos)
     }
 }

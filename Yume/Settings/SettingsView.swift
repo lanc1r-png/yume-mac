@@ -49,7 +49,7 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
-    @State private var selectedSection: DesktopSettingsSection = .general
+    @State private var selectedSection: DesktopSettingsSection = MacLaunchSmoke.settingsSection ?? .general
     @State private var sectionQuery = ""
     @State private var imageCacheBytes = 0
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
@@ -748,6 +748,7 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .id(selectedSection)
+        .onAppear { MacLaunchSmoke.markSettings(selectedSection) }
     }
 
     var body: some View {
