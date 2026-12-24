@@ -240,6 +240,47 @@ actor MangaImageStore {
         return r.0
     }
 
+    /// Preferred CDN order is already supplied by MangaService. Never
+    /// re-encode or choose the screen-resolution NSImage for export/analysis.
+    nonisolated func originalPage(for page: MangaPage) async throws -> DesktopOriginalPage {
+        var note = "нет доступного источника"
+        var seen = Set<URL>()
+        for url in page.urls where seen.insert(url).inserted {
+            try Task.checkCancellation()
+            do {
+                if url.isFileURL {
+                    let work = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+                        return try DesktopOriginalPage(data: bytes)
+                    }
+                    return try await withTaskCancellationHandler(operation: { try await work.value },
+                                                                 onCancel: { work.cancel() })
+                }
+                var req = URLRequest(url: url)
+                req.setValue(page.referer, forHTTPHeaderField: "Referer")
+                req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                req.setValue(MangaImageStore.agent, forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await RequestGate.engine.data(for: req, session: MangaImageStore.session,
+                                                                       retries: 0, coalesce: true)
+                try Task.checkCancellation()
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 429 { throw DesktopVisionError.limited }
+                guard (200..<300).contains(code) else {
+                    note = "HTTP \(code)"
+                    continue
+                }
+                return try DesktopOriginalPage(data: data)
+            } catch is CancellationError { throw CancellationError() }
+            catch DesktopVisionError.limited { throw DesktopVisionError.limited }
+            catch {
+                try Task.checkCancellation()
+                note = error.localizedDescription
+            }
+        }
+        throw DesktopVisionError.unavailable(note)
+    }
+
     /// Только скачивает страницу в дисковый кэш, не декодируя её: память не занимается,
     /// а когда до страницы дойдёт очередь, она откроется из кэша без сети.
     nonisolated func warm(_ page: MangaPage) async {

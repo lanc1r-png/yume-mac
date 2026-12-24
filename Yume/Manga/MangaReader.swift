@@ -44,6 +44,16 @@ struct MangaReaderView: View {
     @State private var titleMode: String
     @State private var prefs: MangaTitlePrefs
     @State private var showSettings = false
+    @State private var visionMode: DesktopVisionMode?
+    @State private var visionPage = 0
+    @State private var exportRequest: UUID?
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportDocument: DesktopPageFileDocument?
+    @State private var exportType: UTType = .image
+    @State private var exportFilename = "page"
+    @State private var showSavePage = false
+    @State private var exportError: String?
+    private var exportBusy: Bool { exportRequest != nil || showSavePage }
     @State private var sliding = false
     @State private var sliderValue = 0.0
     @State private var scroller = AutoScroller()
@@ -127,8 +137,8 @@ struct MangaReaderView: View {
     }
 
     private func persistPos() {
-        guard let ch = chapter, activeChapter, pendingPage == nil else { return }
-        let n = DesktopReaderPolicy.clamp(shown, count: pages.count)
+        guard let ch = chapter, activeChapter, visionMode != nil || pendingPage == nil else { return }
+        let n = DesktopReaderPolicy.clamp(visionMode != nil ? visionPage : shown, count: pages.count)
         let pct = pages.count > 1 ? n * 100 / (pages.count - 1) : 0
         ReadPosStore.shared.set(readKey, ReadPos(c: ch.id, p: n, b: 0, pct: pct, t: Int(Date().timeIntervalSince1970),
                                                n: pages.count, mangaPageID: pages[n].sourceID))
@@ -149,8 +159,9 @@ struct MangaReaderView: View {
     }
 
     private func selectChapter(_ newIndex: Int) {
-        guard chapters.indices.contains(newIndex), newIndex != index else { return }
+        guard visionMode == nil, chapters.indices.contains(newIndex), newIndex != index else { return }
         persistPos()
+        cancelPageExport()
         autoAdvanceTask?.cancel()
         preloadTask?.cancel()
         loadGeneration = UUID()
@@ -444,6 +455,21 @@ struct MangaReaderView: View {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 42, height: 46)
                 }
                 .help("Полный экран (F)")
+                Menu {
+                    ForEach(DesktopVisionMode.allCases) { mode in
+                        Button { openVision(mode) } label: { Label(mode.title, systemImage: mode.symbol) }
+                    }
+                    Divider()
+                    Button { exportPage(shown) } label: { Label("Сохранить оригинал страницы", systemImage: "arrow.down.to.line") }
+                        .disabled(exportBusy)
+                } label: {
+                    Image(systemName: "viewfinder").frame(width: 42, height: 46)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help("Reader Vision")
+                .accessibilityLabel("Инструменты Reader Vision")
+                .disabled(!activeChapter)
                 Button { showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
                         .frame(width: 42, height: 46)
@@ -610,7 +636,7 @@ struct MangaReaderView: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         .onChange(of: shown) { _, _ in persistPos() }
-        .onChange(of: renderSignature) { _, _ in if activeChapter { preload(from: shown) } }
+        .onChange(of: renderSignature) { _, _ in if activeChapter && visionMode == nil { preload(from: shown) } }
         .background {
             ZStack {
                 KeyShortcut(.leftArrow) { turn(-1) }
@@ -624,9 +650,9 @@ struct MangaReaderView: View {
                 KeyShortcut(.home) { seek(0) }
                 KeyShortcut(.end) { seek(pages.count - 1) }
             }
-            .disabled(vertical || loading || showComments || showSettings || showChapters)
+            .disabled(visionMode != nil || showSavePage || exportError != nil || vertical || loading || showComments || showSettings || showChapters)
             // F (код 3) работает и в русской раскладке
-            KeyCodeShortcut(keyCode: 3, enabled: !loading && !showComments && !showSettings && !showChapters) {
+            KeyCodeShortcut(keyCode: 3, enabled: visionMode == nil && !showSavePage && exportError == nil && !loading && !showComments && !showSettings && !showChapters) {
                 toggleFullscreenOnly()
             }
             .frame(width: 0, height: 0)
@@ -640,24 +666,26 @@ struct MangaReaderView: View {
                 KeyShortcut(.home) { seek(0) }
                 KeyShortcut(.end) { seek(pages.count - 1) }
             }
-            .disabled(!vertical || loading || showComments || showSettings || showChapters)
+            .disabled(visionMode != nil || showSavePage || exportError != nil || !vertical || loading || showComments || showSettings || showChapters)
             ZStack {
                 KeyShortcut(.leftArrow, .command) { go(-1) }
                 KeyShortcut(.rightArrow, .command) { go(1) }
                 KeyShortcut(.escape) { if MacFullscreen.isOn { toggleFullscreenOnly() } else { dismiss() } }
             }
-            .disabled(showComments || showSettings || showChapters)
+            .disabled(visionMode != nil || showSavePage || exportError != nil || showComments || showSettings || showChapters)
         }
+        .accessibilityHidden(visionMode != nil)
+        .overlay { visionOverlay }
         .background(FullBleedWindow())
         .statusBarHidden(chromeHidden)
         .preferredColorScheme(.dark)
         .task(id: index) { await load() }
         .onChange(of: current) { _, v in
             Haptics.select()
-            if !vertical && v < pages.count { preload(from: v) }
+            if visionMode == nil && !vertical && v < pages.count { preload(from: v) }
         }
         .onChange(of: scrollPage) { _, v in
-            if vertical && v < pages.count { preload(from: v) }
+            if visionMode == nil && vertical && v < pages.count { preload(from: v) }
         }
         .onChange(of: vertical) { _, v in
             guard activeChapter else { return }
@@ -700,14 +728,97 @@ struct MangaReaderView: View {
                     .presentationDragIndicator(.visible)
             }
         }
+        .fileExporter(isPresented: $showSavePage, document: exportDocument, contentType: exportType,
+                      defaultFilename: exportFilename) { outcome in
+            exportDocument = nil
+            exportTask = nil
+            exportRequest = nil
+            if case .failure(let error) = outcome, (error as NSError).code != NSUserCancelledError {
+                exportError = error.localizedDescription
+            }
+        }
+        .alert("Не удалось сохранить страницу", isPresented: Binding(
+            get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            Button("OK") { exportError = nil }
+        } message: { Text(exportError ?? "") }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
         .onDisappear {
             persistPos()
             UIApplication.shared.isIdleTimerDisabled = false
             preloadTask?.cancel()
-                autoAdvanceTask?.cancel()
+            cancelPageExport()
+            autoAdvanceTask?.cancel()
             scroller.stop()
             scroller.detach()
+        }
+    }
+
+    @ViewBuilder
+    private var visionOverlay: some View {
+        if let mode = visionMode, activeChapter {
+            DesktopReaderVision(pages: renderedPages, start: visionPage, mode: mode,
+                                rtl: !autoVertical, exporting: exportBusy,
+                                keyboardEnabled: !showSavePage && exportError == nil,
+                                onPage: visionMoved, onClose: closeVision, onExport: exportPage)
+        }
+    }
+
+    private func visionMoved(_ page: Int) {
+        guard pages.indices.contains(page) else { return }
+        visionPage = page
+        persistPos()
+    }
+
+    private func openVision(_ mode: DesktopVisionMode) {
+        guard activeChapter, !showComments, !showSettings, !showChapters else { return }
+        persistPos()
+        if autoOn { setAuto(false) }
+        preloadTask?.cancel()
+        visionPage = DesktopReaderPolicy.clamp(shown, count: pages.count)
+        visionMode = mode
+    }
+
+    private func closeVision() {
+        guard visionMode != nil else { return }
+        let target = visionPage
+        persistPos()
+        visionMode = nil
+        seek(target)
+        preload(from: target)
+    }
+
+    private func cancelPageExport() {
+        exportTask?.cancel()
+        exportTask = nil
+        exportRequest = nil
+    }
+
+    /// The file dialog is attached to this reader window. Capture the page
+    /// and chapter before starting network activity; late results cannot
+    /// present a dialog for a new chapter or a dismissed window.
+    private func exportPage(_ index: Int) {
+        guard activeChapter, !exportBusy, let chapterID = chapter?.id else { return }
+        let pageIndex = DesktopReaderPolicy.clamp(index, count: pages.count)
+        let page = pages[pageIndex]
+        let request = UUID()
+        exportRequest = request
+        exportTask = Task { @MainActor in
+            do {
+                let original = try await MangaImageStore.shared.originalPage(for: page)
+                guard !Task.isCancelled, exportRequest == request, chapter?.id == chapterID else { return }
+                exportDocument = DesktopPageFileDocument(data: original.data)
+                exportType = original.type
+                let ext = original.type.preferredFilenameExtension ?? "image"
+                exportFilename = "chapter-\(chapterID)-page-\(pageIndex + 1).\(ext)"
+                exportRequest = nil
+                exportTask = nil
+                showSavePage = true
+            } catch {
+                guard !Task.isCancelled, exportRequest == request else { return }
+                exportRequest = nil
+                exportTask = nil
+                exportError = error.localizedDescription
+            }
         }
     }
 
