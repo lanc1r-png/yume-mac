@@ -887,10 +887,7 @@ struct NovelReaderView: View {
         }
     }
 
-    var body: some View {
-        NavigationStack {
-            Group {
-            if mode == "scroll" {
+    private var scrollBody: some View {
             GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -964,10 +961,12 @@ struct NovelReaderView: View {
                 .onChange(of: index) { _, _ in proxy.scrollTo("top", anchor: .top) }
             }
             }
-            } else {
-                pagedBody
-            }
-            }
+    }
+
+    private var readerContents: some View {
+        Group {
+            if mode == "scroll" { scrollBody } else { pagedBody }
+        }
             .task(id: index) { await load() }
             .overlay {
                 if !chromeHidden {
@@ -999,6 +998,10 @@ struct NovelReaderView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+    }
+
+    private var navigationContents: some View {
+        readerContents
             .toolbar(chromeHidden ? .hidden : .visible, for: .navBar)
             .onChange(of: pageIndex) { _, _ in persistPos() }
             .onChange(of: mode) { old, new in changeMode(from: old, to: new) }
@@ -1037,7 +1040,10 @@ struct NovelReaderView: View {
                     Button { showReaderSettings = true } label: { Image(systemName: "textformat.size") }
                 }
             }
-        }
+    }
+
+    private var readerWindow: some View {
+        NavigationStack { navigationContents }
         .preferredColorScheme(readerThemeIsDark(activeTheme) ? .dark : .light)
         .overlay {
             ZStack {
@@ -1046,6 +1052,10 @@ struct NovelReaderView: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    private var readerSheets: some View {
+        readerWindow
         .macSheet(isPresented: $showReaderSettings) {
             NovelReaderSettings(fontSize: $fontSize, lineGap: $lineGap, serif: $serif, family: $family,
                                 bold: $bold, theme: $theme, margin: $margin, columnWidth: $columnWidth, justify: $justify,
@@ -1086,6 +1096,10 @@ struct NovelReaderView: View {
         .macSheet(item: $noteFor) { r in
             NoteSheet(title: r.title, initial: r.initial, onSave: r.save)
         }
+    }
+
+    var body: some View {
+        readerSheets
         .confirmationDialog("Выделение", isPresented: Binding(get: { pendingSel != nil },
                                                               set: { if !$0 { pendingSel = nil } }),
                             titleVisibility: .visible, presenting: pendingSel) { sel in
