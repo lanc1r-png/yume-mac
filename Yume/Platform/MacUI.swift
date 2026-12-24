@@ -129,8 +129,9 @@ struct KeyCodeShortcut: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 guard let self, self.enabled, e.window === self.window, e.keyCode == self.keyCode,
-                      e.modifierFlags.intersection([.command, .control, .option, .shift]) == (self.shift ? .shift : []),
-                      !(e.window?.firstResponder is NSTextView) else { return e }
+                      e.modifierFlags.intersection([.command, .control, .option, .shift]) == (self.shift ? .shift : []) else { return e }
+                if let editor = e.window?.firstResponder as? NSTextView,
+                   editor.isEditable || editor.selectedRange().length > 0 { return e }
                 self.action()
                 return nil
             }

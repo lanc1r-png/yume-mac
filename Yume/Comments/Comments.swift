@@ -518,10 +518,10 @@ struct CommentsSection: View {
     @StateObject private var vm: CommentsViewModel
     @State private var showCompose = false
 
-    init(postID: Int, postType: String) {
+    init(postID: Int, postType: String, site: LibSite = LibSite.current) {
         _vm = StateObject(wrappedValue: CommentsViewModel(animeID: postID, slug: "", postType: postType,
                                                                 alternatives: postType == "episode"
-                                                                    ? ["episodes", "anime_episode", "animeEpisode", "anime-episode", "video", "chapter"] : []))
+                                                                    ? ["episodes", "anime_episode", "animeEpisode", "anime-episode", "video", "chapter"] : [], site: site))
     }
 
     var body: some View {

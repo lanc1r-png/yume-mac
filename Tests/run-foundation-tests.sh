@@ -32,3 +32,7 @@ swiftc Yume/Core/ReaderVisionPolicy.swift Yume/Core/DesktopVisionGeometry.swift 
 "$temp/desktop-vision-tests"
 swiftc Yume/Manga/DesktopPageExport.swift Tests/DesktopPageExportTests.swift -o "$temp/desktop-export-tests"
 "$temp/desktop-export-tests"
+swiftc Yume/Core/DesktopPlaybackPolicy.swift Tests/DesktopPlaybackPolicyTests.swift -o "$temp/playback-tests"
+"$temp/playback-tests"
+swiftc Yume/Core/DesktopNovelPolicy.swift Tests/DesktopNovelPolicyTests.swift -o "$temp/novel-tests"
+"$temp/novel-tests"

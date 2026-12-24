@@ -599,10 +599,10 @@ actor AnimelibAPI {
 
     private(set) var variantNote = ""
 
-    private func videoServers() async throws -> [VideoServer] {
+    private func videoServers(site: LibSite) async throws -> [VideoServer] {
         if let c = cachedServers, !c.isEmpty { return c }
         let q = [URLQueryItem(name: "fields[]", value: "videoServers")]
-        let data = try await rawData("/constants", query: q)
+        let data = try await rawData("/constants", query: q, site: site)
         guard let root = J.obj(data) as? [String: Any] else { return [] }
         let d = (root["data"] as? [String: Any]) ?? root
         let arr = (d["videoServers"] as? [[String: Any]]) ?? []
@@ -614,10 +614,10 @@ actor AnimelibAPI {
         return list
     }
 
-    func variants(episodeID: Int) async throws -> [PlayableVariant] {
+    func variants(episodeID: Int, site: LibSite = LibSite.current) async throws -> [PlayableVariant] {
         let token = Keychain.get("lib.token")
-        async let dataTask = rawData("/episodes/\(episodeID)", token: token)
-        async let serversTask = videoServers()
+        async let dataTask = rawData("/episodes/\(episodeID)", token: token, site: site)
+        async let serversTask = videoServers(site: site)
         let data = try await dataTask
         let servers = (try? await serversTask) ?? []
         let mainServer = servers.first { ($0.id ?? "").lowercased().contains("main") } ?? servers.first

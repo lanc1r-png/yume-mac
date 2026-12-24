@@ -19,7 +19,8 @@ struct WatchProgress: Codable {
     var position: Double
     var duration: Double
     var updated: Date
-    var finished: Bool { duration > 0 && position / duration > 0.92 }
+    var everFinished: Bool? = nil
+    var finished: Bool { everFinished == true || (duration > 0 && position / duration > 0.92) }
 }
 
 @MainActor
@@ -65,8 +66,11 @@ final class ProgressStore: ObservableObject {
     }
 
     func update(_ id: Int, position: Double, duration: Double) {
-        let new = WatchProgress(position: position, duration: duration, updated: Date())
         let old = items[String(id)]
+        let validDuration = duration.isFinite && duration > 0 ? duration : (old?.duration ?? 0)
+        guard let validPosition = DesktopPlaybackPolicy.position(position, duration: validDuration) else { return }
+        var new = WatchProgress(position: validPosition, duration: validDuration, updated: Date())
+        new.everFinished = old?.finished == true || new.finished
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
         if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - position) >= 30 {
             objectWillChange.send()
@@ -94,7 +98,7 @@ final class ProgressStore: ObservableObject {
 }
 
 func formatTime(_ t: Double) -> String {
-    let s = Int(t)
+    let s = Int(t.isFinite ? min(max(t, 0), 31_536_000) : 0)
     let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
     return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
 }

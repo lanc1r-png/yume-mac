@@ -16,128 +16,85 @@ import AppKit
 #endif
 
 // MARK: - Player
-/// Страница плеера Kodik встраивается как iframe на «странице сайта» (baseURL),
-/// так же, как это делает сам сайт.
-struct WebPlayerView: UIViewRepresentable {
+/// Web providers retain their own controls. Only actual video time is reported.
+struct WebPlayerView: NSViewRepresentable {
     let url: URL
-    var onStream: ((URL) -> Void)? = nil
-    var onFullscreen: ((Double, URL?) -> Void)? = nil
-    var interceptFS = false
+    var onProgress: (Double, Double) -> Void
 
     final class Coordinator: NSObject, WKScriptMessageHandler {
         var loaded: URL?
-        var onStream: ((URL) -> Void)?
-        var onFullscreen: ((Double, URL?) -> Void)?
+        var onProgress: ((Double, Double) -> Void)?
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-            guard let t = m.body as? String else { return }
-            if t.hasPrefix("FS|") {
-                let parts = t.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
-                let time = parts.count > 1 ? (Double(parts[1]) ?? 0) : 0
-                var link: URL?
-                if parts.count > 2, parts[2].hasPrefix("http") { link = URL(string: String(parts[2])) }
-                DispatchQueue.main.async { self.onFullscreen?(time, link) }
-                return
-            }
-            guard t.hasPrefix("http"), let u = URL(string: t) else { return }
-            DispatchQueue.main.async { self.onStream?(u) }
+            guard let values = m.body as? [Double], values.count == 2,
+                  DesktopPlaybackPolicy.webProgress(values[0], duration: values[1]) else { return }
+            onProgress?(values[0], values[1])
         }
     }
 
-    /// Кнопка «на весь экран» в веб-плеере вместо этого открывает родной плеер iOS.
-    static let fsHook = """
+    static let progressScript = """
     (function(){
-      if (window.__heheFS) return; window.__heheFS = true;
-      function fs(el){
-        try {
-          var v = (el && el.tagName === 'VIDEO') ? el : document.getElementsByTagName('video')[0];
-          var u = v ? (v.currentSrc || v.src || '') : '';
-          var t = v ? (v.currentTime || 0) : 0;
-          if (v) { try { v.pause(); } catch (e) {} }
-          window.webkit.messageHandlers.hehe.postMessage('FS|' + t + '|' + u);
-        } catch (e) {}
+      if (window.__yumeProgress) return; window.__yumeProgress = true;
+      var last = 0;
+      function report(v, force) {
+        if (!v || v.tagName !== 'VIDEO' || v.readyState < 2) return;
+        if (!force && (v.paused || Date.now() - last < 5000)) return;
+        if (!Number.isFinite(v.duration) || v.duration < 60 || !Number.isFinite(v.currentTime)) return;
+        last = Date.now();
+        try { window.webkit.messageHandlers.yumeProgress.postMessage([v.currentTime, v.duration]); } catch(e) {}
       }
-      try {
-        HTMLVideoElement.prototype.webkitEnterFullscreen = function(){ fs(this); };
-        HTMLVideoElement.prototype.webkitEnterFullScreen = function(){ fs(this); };
-        var rf = function(){ fs(null); return Promise.resolve(); };
-        Element.prototype.requestFullscreen = rf;
-        Element.prototype.webkitRequestFullscreen = rf;
-        Element.prototype.webkitRequestFullScreen = rf;
-        Object.defineProperty(document, 'fullscreenEnabled', { get: function(){ return true; } });
-        Object.defineProperty(document, 'webkitFullscreenEnabled', { get: function(){ return true; } });
-      } catch (e) {}
+      document.addEventListener('timeupdate', function(e){ report(e.target, false); }, true);
+      document.addEventListener('pause', function(e){ report(e.target, true); }, true);
+      document.addEventListener('ended', function(e){ report(e.target, true); }, true);
     })();
     """
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-
-    static func dismantleNSView(_ v: WKWebView, coordinator: Coordinator) {
-        v.configuration.userContentController.removeScriptMessageHandler(forName: "hehe")
-        v.stopLoading()
-        v.loadHTMLString("", baseURL: nil)
-    }
-
-    static let sniffer = """
-    (function(){
-      if (window.__heheSniff) return; window.__heheSniff = true;
-      var sent = {};
-      function post(u){
-        try { if (!sent[u]) { sent[u] = 1; window.webkit.messageHandlers.hehe.postMessage(u); } } catch (e) {}
-      }
-      function report(u){
-        try {
-          if (!u) return;
-          var a = new URL(String(u), location.href).href;
-          if (/\\.m3u8|\\.mp4/.test(a)) post(a);
-        } catch (e) {}
-      }
-      var oo = XMLHttpRequest.prototype.open;
-      XMLHttpRequest.prototype.open = function(m, u){ report(u); return oo.apply(this, arguments); };
-      var of = window.fetch;
-      if (of) window.fetch = function(a){ report(typeof a === 'string' ? a : (a && a.url)); return of.apply(this, arguments); };
-      setInterval(function(){
-        var vs = document.getElementsByTagName('video');
-        for (var i = 0; i < vs.length; i++) {
-          var u = vs[i].currentSrc || vs[i].src;
-          if (u && u.indexOf('http') === 0) report(u);
-        }
-      }, 700);
-    })();
-    """
-
-    func makeUIView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.userContentController.add(context.coordinator, name: "hehe")
-        cfg.userContentController.addUserScript(
-            WKUserScript(source: Self.sniffer, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        if interceptFS {
-            cfg.userContentController.addUserScript(
-                WKUserScript(source: Self.fsHook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
-        }
+        cfg.userContentController.add(context.coordinator, name: "yumeProgress")
+        cfg.userContentController.addUserScript(WKUserScript(source: Self.progressScript,
+            injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let v = WKWebView(frame: .zero, configuration: cfg)
         v.customUserAgent = Kodik.ua
-        v.setOpaque(false)
-        v.backgroundColor = .black
-        v.scrollView.isScrollEnabled = false
         return v
     }
 
-    func updateUIView(_ v: WKWebView, context: Context) {
-        context.coordinator.onStream = onStream
-        context.coordinator.onFullscreen = onFullscreen
+    func updateNSView(_ v: WKWebView, context: Context) {
+        context.coordinator.onProgress = onProgress
         guard context.coordinator.loaded != url else { return }
         context.coordinator.loaded = url
+        let escaped = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
         let html = """
-        <!doctype html><html><head>
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
         <style>html,body{margin:0;height:100%;background:#000}
-        iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}</style>
-        </head><body>
-        <iframe src="\(url.absoluteString)" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
-        </body></html>
+        iframe{position:absolute;inset:0;width:100%;height:100%;border:0}</style></head>
+        <body><iframe src="\(escaped)" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe></body></html>
         """
         v.loadHTMLString(html, baseURL: URL(string: "https://animelib.org/"))
+    }
+
+    static func dismantleNSView(_ v: WKWebView, coordinator: Coordinator) {
+        coordinator.onProgress = nil
+        v.configuration.userContentController.removeScriptMessageHandler(forName: "yumeProgress")
+        v.stopLoading()
+        v.loadHTMLString("", baseURL: nil)
+    }
+}
+
+/// One AVPlayerView stays mounted for both ordinary and fullscreen playback.
+struct DesktopAVPlayer: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.allowsPictureInPicturePlayback = true
+        view.showsFullScreenToggleButton = false
+        view.player = player
+        return view
+    }
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
     }
 }
 
@@ -204,18 +161,20 @@ final class PlayerViewModel: ObservableObject {
     @Published var debug = ""
     @Published var sourceNote = ""
     @Published var playbackError: String?
-    @Published var showNative = false
-    var fsPlayer: AVPlayer?
+    @Published var speed = 1.0
+    @Published var muted = false
+    @Published private(set) var buffering = false
+    private var revision = UUID()
+    private var ready = false
+    private var wantsPlay = true
+    private var resolveTask: Task<Void, Never>?
     /// Сохраняет позицию, когда приложение закрывают через ⌘Q.
     private var quitObs: NSObjectProtocol?
-    private var lastWebStream: URL?
     private var attempts: [(URL, [String: String])] = []
     private var attemptIndex = 0
     private var attemptLog: [String] = []
     private var statusObs: NSKeyValueObservation?
     private var lastQualityTitle: String?
-    var autoNative = true
-    private var autoSwitch = false
     var onEnd: (() -> Void)?
     var onWatched: (() -> Void)?
     var onNext: (() -> Void)?
@@ -242,93 +201,109 @@ final class PlayerViewModel: ObservableObject {
         return !v.kodik || showWeb
     }
 
-    func load(episodeID: Int) async {
+    func load(episodeID: Int, site: LibSite) async {
         let prevTitle = current?.title
+        savePosition()
+        revision = UUID()
+        let loadID = revision
+        resolveTask?.cancel()
+        resetPlayer()
+        wantsPlay = true
         isLoading = true; error = nil
-        detachObserver(); player?.pause(); player = nil
         variants = []; current = nil; qualities = []; currentQuality = nil
         showWeb = false; note = nil; debug = ""; sourceNote = ""
-        playbackError = nil; lastWebStream = nil; statusObs = nil
+        playbackError = nil; isResolving = false
         stopped = false
         watchedFired = false
         self.episodeID = episodeID
         ProgressStore.shared.opened(episodeID)
         ActivityStore.shared.episodeOpened()
-        lastPosition = Settings.bool("set.resume", true) ? ProgressStore.shared.position(episodeID) : 0
+        let saved = ProgressStore.shared.get(episodeID)
+        lastPosition = Settings.bool("set.resume", true)
+            ? DesktopPlaybackPolicy.resume(saved?.position ?? 0, duration: saved?.duration ?? 0) : 0
         if quitObs == nil {
             quitObs = NotificationCenter.default.addObserver(forName: .yumeWillQuit, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.savePosition() }
+                MainActor.assumeIsolated { self?.savePosition(); ProgressStore.shared.flush() }
             }
         }
         do {
-            let loaded = try await AnimelibAPI.shared.variants(episodeID: episodeID)
+            let loaded = try await AnimelibAPI.shared.variants(episodeID: episodeID, site: site)
             let note = await AnimelibAPI.shared.variantNote
-            guard self.episodeID == episodeID, !Task.isCancelled else { return }
+            guard self.revision == loadID, self.episodeID == episodeID, !Task.isCancelled else { return }
             variants = loaded
             sourceNote = note
+            isLoading = false
             if let first = variants.first { select(variants.first(where: { $0.title == prevTitle }) ?? first) }
+            return
         } catch {
             // устаревшая загрузка (серию уже сменили) ничего не показывает
-            guard self.episodeID == episodeID, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard self.revision == loadID, self.episodeID == episodeID, !Task.isCancelled, !(error is CancellationError) else { return }
             self.error = error.localizedDescription
-            let a = await AnimelibAPI.shared.rawText("/episodes/\(episodeID)")
-            guard self.episodeID == episodeID else { return }
+            let a = await AnimelibAPI.shared.rawText("/episodes/\(episodeID)", site: site)
+            guard self.revision == loadID, self.episodeID == episodeID else { return }
             debug = a
         }
-        guard self.episodeID == episodeID else { return }
+        guard self.revision == loadID, self.episodeID == episodeID else { return }
         isLoading = false
     }
 
     func select(_ v: PlayableVariant) {
-        note = nil
-        autoSwitch = false
-        showWeb = false
-        autoNative = Settings.bool("set.autoNative", true)
-        qualities = []
+        if let player, ready { wantsPlay = player.timeControlStatus != .paused }
+        savePosition()
+        revision = UUID()
+        resolveTask?.cancel()
+        resetPlayer()
+        note = nil; playbackError = nil; isResolving = false
+        showWeb = false; qualities = []; currentQuality = nil
         current = v
-        if v.kodik {
-            savePosition(); detachObserver()
-            player?.pause(); player = nil
-            // Сначала веб-плеер Kodik: качество выбирается в нём, а родной плеер открывается по кнопке «на весь экран».
-            if Settings.bool("set.kodikDirect", true) { Task { await playKodik(v) } } else { showWeb = true }
+        if v.kodik && Settings.bool("set.kodikDirect", true) {
+            let token = revision
+            isResolving = true
+            resolveTask = Task { await playKodik(v, token: token) }
         } else if v.isWeb {
-            savePosition(); detachObserver()
-            player?.pause(); player = nil
             showWeb = true
         } else if !v.options.isEmpty {
             qualities = v.options
-            // Сначала не выше 1080p: 2160p часто в формате, который iPhone не показывает (звук есть, картинки нет).
-            let q = v.options.first(where: { $0.title == lastQualityTitle })
-                ?? v.options.first(where: { (Int($0.title.dropLast()) ?? 0) <= 1080 })
-                ?? v.options[0]
-            pickQuality(q)
+            if let index = DesktopPlaybackPolicy.quality(qualities.map(\.title), preferred: lastQualityTitle) {
+                pickQuality(qualities[index])
+            }
         } else {
-            startAV(v.url, headers: AnimelibAPI.shared.playbackHeaders)
+            attempts = [(v.url, AnimelibAPI.shared.playbackHeaders)]
+            attemptIndex = 0; attemptLog = []
+            runAttempt()
         }
     }
 
-    func playKodik(_ v: PlayableVariant) async {
-        isResolving = true
-        defer { isResolving = false }
+    private func playKodik(_ v: PlayableVariant, token: UUID) async {
+        defer { if token == revision { isResolving = false } }
         do {
             let links = try await Kodik.resolve(v.url)
-            guard current?.id == v.id else { return }
+            guard token == revision, !Task.isCancelled, !stopped else { return }
             qualities = links.map { PlayableVariant(title: "\($0.0)p", url: $0.1, subtitle: nil) }
-            if let best = qualities.first { pickQuality(best) }
+            if let index = DesktopPlaybackPolicy.quality(qualities.map(\.title), preferred: lastQualityTitle) {
+                pickQuality(qualities[index])
+            } else {
+                note = "Прямой поток недоступен. Используется веб-плеер."
+                showWeb = true
+            }
         } catch {
-            guard current?.id == v.id else { return }
-            let why = String(error.localizedDescription.replacingOccurrences(of: "\n", with: " ").prefix(60))
-            note = "Прямой поток не получен (\(why)). Нажми ▶ один раз: после запуска включится родной плеер."
-            autoSwitch = true
+            guard token == revision, !Task.isCancelled, !stopped else { return }
+            note = "Прямой поток недоступен. Используется веб-плеер."
             showWeb = true
         }
     }
 
     func pickQuality(_ q: PlayableVariant) {
+        if let player, ready { wantsPlay = player.timeControlStatus != .paused }
+        savePosition()
+        resetPlayer()
+        showWeb = false
         currentQuality = q.id
         lastQualityTitle = q.title
         if current?.isWeb == true {
-            startAV(q.url, headers: ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua])
+            attempts = [(q.url, ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua])]
+            attemptIndex = 0; attemptLog = []
+            runAttempt()
         } else {
             playNative(q)
         }
@@ -355,20 +330,32 @@ final class PlayerViewModel: ObservableObject {
         guard attemptIndex < attempts.count else { return }
         let (u, h) = attempts[attemptIndex]
         startAV(u, headers: h)
-        guard let item = player?.currentItem else { return }
-        statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
-            Task { @MainActor in self?.itemStatus(it) }
-        }
     }
 
     private func itemStatus(_ item: AVPlayerItem) {
         guard item === player?.currentItem, attemptIndex < attempts.count else { return }
         if item.status == .readyToPlay {
+            guard !ready, let p = player else { return }
             playbackError = nil
-            checkVideo(item)
+            let target = DesktopPlaybackPolicy.position(lastPosition, duration: item.duration.seconds) ?? 0
+            let finish: @MainActor () -> Void = { [weak self, weak p, weak item] in
+                guard let self, let p, let item, p === self.player, item === p.currentItem else { return }
+                self.ready = true
+                self.buffering = false
+                if self.wantsPlay { p.playImmediately(atRate: Float(self.speed)) }
+                self.updateNowPlaying()
+                self.checkVideo(item)
+            }
+            if target > 1 {
+                p.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { _ in
+                    Task { @MainActor in finish() }
+                }
+            } else { finish() }
             return
         }
         guard item.status == .failed else { return }
+        buffering = false
+        if offline { return }
         let code = item.errorLog()?.events.last?.errorStatusCode ?? 0
         let msg = item.error?.localizedDescription ?? "неизвестная ошибка"
         let host = attempts[attemptIndex].0.host ?? "?"
@@ -376,6 +363,9 @@ final class PlayerViewModel: ObservableObject {
         attemptIndex += 1
         if attemptIndex < attempts.count {
             runAttempt()
+        } else if current?.isWeb == true {
+            forceWeb()
+            note = "Прямой поток не открылся. Используется веб-плеер."
         } else {
             var seen: [String] = []
             for l in attemptLog where !seen.contains(l) { seen.append(l) }
@@ -388,148 +378,110 @@ final class PlayerViewModel: ObservableObject {
         Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let self, let item, item === self.player?.currentItem,
-                  item.status == .readyToPlay, item.presentationSize == .zero else { return }
+                  item.status == .readyToPlay, self.player?.timeControlStatus == .playing,
+                  item.presentationSize == .zero else { return }
             self.lowerQuality()
         }
     }
 
     private func lowerQuality() {
-        guard let i = qualities.firstIndex(where: { $0.id == currentQuality }), i + 1 < qualities.count else {
+        guard let i = qualities.firstIndex(where: { $0.id == currentQuality }),
+              let size = Int(qualities[i].title.prefix { $0.isNumber }),
+              let next = qualities.filter({ (Int($0.title.prefix { $0.isNumber }) ?? Int.max) < size })
+                .max(by: { (Int($0.title.prefix { $0.isNumber }) ?? 0) < (Int($1.title.prefix { $0.isNumber }) ?? 0) }) else {
             playbackError = "Звук есть, но видео не показывается: этот формат не поддерживается устройством. Выбери другое качество или озвучку."
             return
         }
-        let next = qualities[i + 1]
         note = "\(qualities[i].title) не показывает картинку на этом устройстве, включил \(next.title)."
         pickQuality(next)
     }
 
-    /// Веб-плеер Kodik просит весь экран: открываем родной плеер с тем же потоком и временем.
-    func webFullscreen(time: Double, url: URL?) {
-        guard let stream = url ?? lastWebStream else {
-            note = "Видео ещё не запущено. Нажми ▶ в плеере, затем «на весь экран»."
-            return
-        }
-        let headers = ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]
-        let asset = AVURLAsset(url: stream, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        if time > 1 { p.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
-        fsPlayer = p
-        showNative = true
-        Haptics.tap()
-        p.play()
+    func openFullscreen() { MacFullscreen.toggle() }
+
+    func forceWeb() {
+        savePosition()
+        revision = UUID()
+        resolveTask?.cancel()
+        isResolving = false
+        resetPlayer()
+        showWeb = true; note = nil; playbackError = nil
     }
 
-    /// Родной полноэкранный режим для уже играющего видео.
-    func openFullscreen() {
-        guard let p = player else { return }
-        fsPlayer = p
-        showNative = true
-        Haptics.tap()
+    func webProgress(position: Double, duration: Double, sourceID: UUID, episode: Int) {
+        guard !stopped, usesWeb, current?.id == sourceID, episodeID == episode,
+              DesktopPlaybackPolicy.webProgress(position, duration: duration) else { return }
+        lastPosition = position
+        if position > 1 { ProgressStore.shared.update(episode, position: position, duration: duration) }
+        markWatched(position)
     }
 
-    var pipActive = false
-
-    func pipStarted() { pipActive = true }
-
-    func pipRestored() {
-        pipActive = false
-        showNative = true
+    func setSpeed(_ value: Double) {
+        speed = value
+        player?.defaultRate = Float(value)
+        if let p = player, p.timeControlStatus != .paused { p.rate = Float(value) }
     }
 
-    /// Окошко «картинка в картинке» закрыли: останавливаем видео, если экран плеера не открыт.
-    func pipStopped() {
-        pipActive = false
-        guard !showNative else { return }
-        if let p = fsPlayer {
-            let t = p.currentTime().seconds
-            let d = p.currentItem?.duration.seconds ?? 0
-            if t.isFinite, d.isFinite, d > 0 { ProgressStore.shared.update(episodeID, position: t, duration: d) }
-            if p !== player { p.pause() }
-        }
-        fsPlayer = nil
+    func toggleMute() {
+        muted.toggle()
+        player?.isMuted = muted
     }
 
-    func closeNative() {
-        if pipActive {
-            showNative = false
-            return
-        }
-        if let p = fsPlayer {
-            let t = p.currentTime().seconds
-            let d = p.currentItem?.duration.seconds ?? 0
-            if t.isFinite, d.isFinite, d > 0 { ProgressStore.shared.update(episodeID, position: t, duration: d) }
-            if t.isFinite { markWatched(t) }
-            if p !== player { p.pause() }
-        }
-        fsPlayer = nil
-        showNative = false
-    }
-
-    func forceWeb() { autoNative = false; showWeb = true; note = nil }
-
-    /// Веб-плеер Kodik отдал адрес потока: запоминаем его для полноэкранного режима.
-    func webStream(_ u: URL) {
-        lastWebStream = u
-        // Mac: веб-плеер запущен, адрес потока получен — переходим на родной плеер.
-        if autoSwitch {
-            autoSwitch = false
-            note = nil
-            showWeb = false
-            startAV(u, headers: ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua])
-        }
+    private func resetPlayer() {
+        detachObserver()
+        statusObs = nil; rateKVO = nil
+        player?.pause(); player = nil
+        ready = false; buffering = false
+        pathMonitor?.cancel(); pathMonitor = nil
+        offline = false; wasPlayingOffline = false; currentAV = nil
+        clearNowPlaying()
     }
 
     private func startAV(_ url: URL, headers: [String: String]) {
         guard !stopped else { return }
         savePosition()
-        if let t = player?.currentTime(), t.isValid, t.seconds > 1 { lastPosition = t.seconds }
+        resetPlayer()
+        buffering = true
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        if lastPosition > 1 { p.seek(to: CMTime(seconds: lastPosition, preferredTimescale: 600)) }
-        detachObserver()
-        player?.pause()
+        p.defaultRate = Float(speed); p.isMuted = muted
         player = p
         let id = episodeID
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self, weak p] t in
-            let dur = p?.currentItem?.duration.seconds ?? 0
-            let pos = t.seconds
             Task { @MainActor in
-                guard pos.isFinite, pos > 1 else { return }
-                self?.lastPosition = pos
-                ProgressStore.shared.update(id, position: pos, duration: dur.isFinite ? dur : 0)
-                self?.markWatched(pos)
-                self?.updateNowPlaying()
+                guard let self, let p, p === self.player, id == self.episodeID,
+                      self.ready, !self.stopped, t.seconds.isFinite, t.seconds > 1 else { return }
+                let dur = p.currentItem?.duration.seconds ?? 0
+                self.lastPosition = t.seconds
+                ProgressStore.shared.update(id, position: t.seconds, duration: dur)
+                self.markWatched(t.seconds)
+                self.updateNowPlaying()
             }
         }
         observedPlayer = p
-        if let o = endObserver { NotificationCenter.default.removeObserver(o) }
         endObserver = NotificationCenter.default.addObserver(
-            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.finishedPlaying() }
+            forName: .AVPlayerItemDidPlayToEndTime, object: p.currentItem, queue: .main) { [weak self, weak p] _ in
+            Task { @MainActor in
+                guard let self, let p, p === self.player, id == self.episodeID else { return }
+                self.finishedPlaying()
+            }
         }
-        // Только один плеер играет одновременно: остальные окна ставим на паузу.
         if let other = Self.active, other !== self { other.player?.pause() }
         Self.active = self
         currentAV = (url, headers)
         startNetworkWatch()
         Self.installRemoteCommands()
-        rateKVO = p.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.updateNowPlaying() }
-        }
-        // Прямой поток Kodik не открылся: показываем причину и переходим на веб-плеер.
-        if current?.kodik == true, let item = p.currentItem {
-            statusObs = item.observe(\.status, options: [.new]) { [weak self] it, _ in
-                guard it.status == .failed else { return }
-                let msg = it.error?.localizedDescription ?? "неизвестная ошибка"
-                Task { @MainActor in
-                    guard let self, !self.stopped, !self.offline else { return }
-                    self.playbackError = "Прямой поток не открылся (\(msg)). Включён веб-плеер."
-                    self.player?.pause(); self.player = nil
-                    self.forceWeb()
-                }
+        rateKVO = p.observe(\.timeControlStatus, options: [.new]) { [weak self, weak p] _, _ in
+            Task { @MainActor in
+                guard let self, let p, self.player === p else { return }
+                self.buffering = !self.ready || p.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                self.updateNowPlaying()
             }
         }
-        p.play()
+        if let item = p.currentItem {
+            statusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] it, _ in
+                Task { @MainActor in self?.itemStatus(it) }
+            }
+        }
         updateNowPlaying()
     }
 
@@ -539,9 +491,12 @@ final class PlayerViewModel: ObservableObject {
     private func startNetworkWatch() {
         guard pathMonitor == nil else { return }
         let m = NWPathMonitor()
-        m.pathUpdateHandler = { [weak self] path in
+        m.pathUpdateHandler = { [weak self, weak m] path in
             let ok = path.status == .satisfied
-            Task { @MainActor in self?.networkChanged(online: ok) }
+            Task { @MainActor in
+                guard let self, let m, self.pathMonitor === m else { return }
+                self.networkChanged(online: ok)
+            }
         }
         m.start(queue: DispatchQueue(label: "yume.player.net"))
         pathMonitor = m
@@ -552,7 +507,7 @@ final class PlayerViewModel: ObservableObject {
         if !online {
             guard !offline else { return }
             offline = true
-            wasPlayingOffline = (player?.timeControlStatus ?? .paused) != .paused
+            wasPlayingOffline = !ready ? wantsPlay : (player?.timeControlStatus ?? .paused) != .paused
             return
         }
         guard offline else { return }
@@ -562,9 +517,10 @@ final class PlayerViewModel: ObservableObject {
         if player?.currentItem?.status == .failed, let av = currentAV {
             // за время без сети поток оборвался: открываем заново с того же места
             savePosition()
+            wantsPlay = true
             startAV(av.0, headers: av.1)
         } else {
-            player?.play()
+            player?.playImmediately(atRate: Float(speed))
         }
     }
 
@@ -595,7 +551,8 @@ final class PlayerViewModel: ObservableObject {
         guard let p = player else { return }
         let now = p.currentTime().seconds
         guard now.isFinite else { return }
-        p.seek(to: CMTime(seconds: max(now + seconds, 0), preferredTimescale: 600))
+        guard let target = DesktopPlaybackPolicy.position(max(now + seconds, 0), duration: p.currentItem?.duration.seconds ?? 0) else { return }
+        p.seek(to: CMTime(seconds: target, preferredTimescale: 600))
     }
 
     private static var remoteInstalled = false
@@ -651,7 +608,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func savePosition() {
-        guard let p = player else { return }
+        guard ready, let p = player else { return }
         let pos = p.currentTime().seconds
         let dur = p.currentItem?.duration.seconds ?? 0
         if pos.isFinite, pos > 1, episodeID != 0 {
@@ -668,16 +625,11 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func stop() {
-        savePosition(); stopped = true; detachObserver(); statusObs = nil; player?.pause(); player = nil
+        savePosition(); stopped = true; revision = UUID()
+        resolveTask?.cancel(); resolveTask = nil
+        resetPlayer()
         if let o = quitObs { NotificationCenter.default.removeObserver(o); quitObs = nil }
-        // окно закрыли (в том числе при включённой «картинке в картинке»): всё останавливаем
-        fsPlayer?.pause(); fsPlayer = nil; pipActive = false; showNative = false
-        pathMonitor?.cancel(); pathMonitor = nil; rateKVO = nil; offline = false; wasPlayingOffline = false
-        clearNowPlaying()
-        onNext = nil; onPrev = nil
-        // Замыкания держат экран серии, а экран держит этот объект: разрываем кольцо, иначе он не освобождается.
-        onEnd = nil
-        onWatched = nil
+        onNext = nil; onPrev = nil; onEnd = nil; onWatched = nil
         ProgressStore.shared.flush()
     }
 }
@@ -686,7 +638,11 @@ struct PlayerScreen: View {
     let animeTitle: String
     var anime: Anime? = nil
     let episodes: [EpisodeShort]
+    private let networkSite: LibSite
     @State private var current: EpisodeShort
+    @State private var inspector = true
+    @State private var inspectorTab = "episodes"
+    @State private var compactInspector = false
     @StateObject private var vm = PlayerViewModel()
     @Environment(\.hostDismiss) private var dismiss
 
@@ -694,6 +650,7 @@ struct PlayerScreen: View {
         self.animeTitle = animeTitle
         self.anime = anime
         self.episodes = episodes
+        self.networkSite = LibSite.current
         _current = State(initialValue: episode)
     }
 
@@ -823,145 +780,171 @@ struct PlayerScreen: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
+    private var mediaBar: some View {
+        HStack(spacing: 12) {
+            if !vm.usesWeb, vm.player != nil {
+                Button { vm.skip(-10) } label: { Image(systemName: "gobackward.10") }
+                    .help("Назад на 10 секунд (←)")
+                Button { vm.skip(10) } label: { Image(systemName: "goforward.10") }
+                    .help("Вперёд на 10 секунд (→)")
+                Menu {
+                    ForEach([0.5, 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
+                        Button { vm.setSpeed(rate) } label: {
+                            if vm.speed == rate { Label("\(rate, specifier: "%.2g")×", systemImage: "checkmark") }
+                            else { Text("\(rate, specifier: "%.2g")×") }
+                        }
+                    }
+                } label: { Text("\(vm.speed, specifier: "%.2g")×") }
+                    .help("Скорость воспроизведения")
+                Button { vm.toggleMute() } label: {
+                    Image(systemName: vm.muted ? "speaker.slash" : "speaker.wave.2")
+                }.help("Выключить или включить звук (M)")
+                Text(vm.buffering ? "Буферизация…" : "AVKit")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button { vm.openFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .help("Полноэкранный режим (F)")
+                // Keep system volume and time scrubber inside AVPlayerView.
+            } else {
+                if vm.usesWeb { Text("Управление в веб-плеере").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 18).padding(.bottom, 8)
+    }
+
+    private var inspectorContent: some View {
+        VStack(spacing: 8) {
+            Picker("Панель", selection: $inspectorTab) {
+                Text("Серии").tag("episodes")
+                Text("Комментарии").tag("comments")
+            }.pickerStyle(.segmented).padding(10)
+            ScrollView {
+                if inspectorTab == "episodes" {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(episodes) { ep in
+                            Button { if ep.id != current.id { go(ep) } } label: {
+                                HStack {
+                                    Text(ep.title).lineLimit(2)
+                                    Spacer()
+                                    if ep.id == current.id { Image(systemName: "play.fill").foregroundStyle(Theme.accent) }
+                                    else if ProgressStore.shared.get(ep.id)?.finished == true {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+                                    }
+                                }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(ep.id == current.id ? Theme.accent.opacity(0.13) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 9))
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 10)
+                } else {
+                    CommentsSection(postID: current.id, postType: "episode", site: networkSite)
+                        .id(current.id).padding(.horizontal, 12)
+                }
+            }
+        }
+    }
+
+    private var videoSurface: some View {
+        ZStack {
+            Color.black
+            if vm.usesWeb, let v = vm.current {
+                let episode = current.id
+                WebPlayerView(url: v.url, onProgress: { pos, dur in
+                    vm.webProgress(position: pos, duration: dur, sourceID: v.id, episode: episode)
+                }).id("\(episode)-\(v.id)")
+            } else if let p = vm.player {
+                DesktopAVPlayer(player: p)
+            } else if vm.isLoading || vm.isResolving {
+                ProgressView().tint(.white)
+            } else if let e = vm.error {
+                VStack(spacing: 16) {
+                    Text(e).foregroundStyle(.white).textSelection(.enabled)
+                    Button("Повторить") { Task { await vm.load(episodeID: current.id, site: networkSite) } }
+                }.padding()
+            }
+        }
+        .overlay(alignment: .top) {
+            if vm.offline {
+                Label("Нет сети. Ожидание подключения…", systemImage: "wifi.slash")
+                    .font(.caption.weight(.medium)).foregroundStyle(.white)
+                    .padding(10).background(.black.opacity(0.75), in: Capsule()).padding(10)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let error = vm.playbackError, !vm.usesWeb {
+                Text(error).font(.caption).foregroundStyle(.white).padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.black.opacity(0.75)).textSelection(.enabled)
+            }
+        }
+        .aspectRatio(16/9, contentMode: .fit)
+    }
+
     var body: some View {
         NavigationStack {
-            HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                ZStack {
-                    Color.black
-                    if vm.usesWeb, let v = vm.current {
-                        WebPlayerView(url: v.url,
-                                      onStream: v.kodik ? { vm.webStream($0) } : nil,
-                                      onFullscreen: v.kodik ? { t, u in vm.webFullscreen(time: t, url: u) } : nil,
-                                      interceptFS: v.kodik && Settings.bool("set.autoNative", true))
-                    } else if let p = vm.player {
-                        VideoPlayer(player: p)
-                            .overlay(alignment: .topTrailing) {
-                                Button { vm.openFullscreen() } label: {
-                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 34, height: 34)
-                                        .background(.ultraThinMaterial, in: Circle())
-                                }
-                                .padding(8)
-                            }
-                    } else if vm.isLoading || vm.isResolving {
-                        ProgressView().tint(.white)
-                    } else if let e = vm.error {
-                        Text(e).foregroundStyle(.white).padding()
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        videoSurface
+                        controls
+                        mediaBar
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity)
+                    if inspector && geo.size.width >= 900 {
+                        Divider()
+                        inspectorContent.frame(width: 300)
                     }
                 }
-                .overlay(alignment: .top) {
-                    if vm.offline {
-                        HStack(spacing: 8) {
-                            Image(systemName: "wifi.slash")
-                            Text("Нет подключения к интернету. Видео продолжится, когда сеть вернётся.")
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(.black.opacity(0.75), in: Capsule())
-                        .padding(10)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Закрыть") { vm.stop(); dismiss() }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            if geo.size.width >= 900 { inspector.toggle() }
+                            else { compactInspector = true }
+                        } label: { Image(systemName: "sidebar.right") }
+                        .help("Серии и комментарии")
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if let e = vm.playbackError {
-                        Text(e)
-                            .font(.caption2)
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.leading)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(.black.opacity(0.75))
-                            .textSelection(.enabled)
-                    }
-                }
-                .aspectRatio(16/9, contentMode: .fit)
-
-                controls
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity)
-            Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !vm.debug.isEmpty {
-                            Text(vm.debug)
-                                .font(.system(size: 9, design: .monospaced))
-                                .textSelection(.enabled)
-                        }
-                        CommentsSection(postID: current.id, postType: "episode")
-                            .id(current.id)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 20)
-                }
-                .frame(width: 360)
             }
             .background(AppBackground())
             .navigationTitle(current.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { vm.stop(); dismiss() }
-                }
-            }
         }
+        .macSheet(isPresented: $compactInspector) { inspectorContent }
         .task(id: current.id) {
             let ep = current
-            vm.onWatched = { if let a = anime { HistoryStore.shared.record(anime: a, episode: ep) } }
+            vm.onWatched = { if let a = anime { HistoryStore.forSite(networkSite).record(anime: a, episode: ep) } }
             vm.onEnd = { go(nextEpisode) }
             vm.onNext = { go(nextEpisode) }
             vm.onPrev = { go(prevEpisode) }
             vm.nowTitle = animeTitle
             vm.nowSubtitle = ep.title
-            await vm.load(episodeID: ep.id)
-            // Веб-плеер не сообщает позицию: считаем просмотром 45 секунд на экране серии.
-            if vm.player == nil, vm.error == nil, vm.current != nil {
-                try? await Task.sleep(nanoseconds: 45_000_000_000)
-                if !Task.isCancelled, vm.player == nil { vm.onWatched?() }
-            }
+            await vm.load(episodeID: ep.id, site: networkSite)
         }
         .background {
             ZStack {
                 KeyShortcut(.space) {
                     if let p = vm.player {
-                        if p.timeControlStatus == .paused { p.play() } else { p.pause() }
+                        if p.timeControlStatus == .paused { p.playImmediately(atRate: Float(vm.speed)) } else { p.pause() }
                     }
                 }
                 KeyShortcut(.leftArrow) { seekPlayer(-10) }
                 KeyShortcut(.rightArrow) { seekPlayer(10) }
             }
-            .disabled(vm.usesWeb || vm.player == nil || vm.showNative)
-            KeyCodeShortcut(keyCode: 3, enabled: !vm.usesWeb && vm.player != nil && !vm.showNative) { vm.openFullscreen() }
+            .disabled(vm.usesWeb || vm.player == nil || compactInspector)
+            KeyCodeShortcut(keyCode: 3, enabled: !compactInspector) { vm.openFullscreen() }
+                .frame(width: 0, height: 0)
+            KeyCodeShortcut(keyCode: 46, enabled: !vm.usesWeb && vm.player != nil && !compactInspector) { vm.toggleMute() }
                 .frame(width: 0, height: 0)
             ZStack {
                 KeyShortcut(.leftArrow, .command) { go(prevEpisode) }
                 KeyShortcut(.rightArrow, .command) { go(nextEpisode) }
-                KeyShortcut(.escape) { vm.stop(); dismiss() }
-            }
-            .disabled(vm.showNative)
-        }
-        .fullScreenCover(isPresented: $vm.showNative, onDismiss: { vm.closeNative() }) {
-            ZStack(alignment: .topLeading) {
-                Color.black.ignoresSafeArea()
-                FullscreenPlayer(player: vm.fsPlayer,
-                                 onPiPStart: { vm.pipStarted() },
-                                 onPiPStop: { vm.pipStopped() },
-                                 onRestore: { vm.pipRestored() })
-                    .ignoresSafeArea()
-                Group {
-                    Button { vm.closeNative() } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .padding(14)
-                }
-            }
+                KeyShortcut(.escape) { if !MacFullscreen.isOn { vm.stop(); dismiss() } else { vm.openFullscreen() } }
+            }.disabled(compactInspector)
         }
         .windowTitle("\(animeTitle) · \(current.title)")
         .onDisappear { vm.stop() }
