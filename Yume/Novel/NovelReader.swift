@@ -519,6 +519,8 @@ struct NovelReaderView: View {
     @State private var pendingOffset: Int?
     @State private var restoreBlock: Int?
     @State private var pendingImageBlock: Int?
+    @State private var scrollOffset: Int?
+    @State private var logicalOffset: Int?
     @State private var loadedChapterID: Int?
     @State private var loadGeneration = UUID()
     @State private var pageDirection = 1
@@ -604,6 +606,7 @@ struct NovelReaderView: View {
         let n = pageIndex + delta
         guard n >= 0, n <= pages.count else { return }
         pageDirection = delta > 0 ? 1 : -1
+        if !pages.isEmpty { logicalOffset = pages[min(n, pages.count - 1)].anchor.offset }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: novelAnim == "book" ? 0.36 : 0.2)) { pageIndex = n }
     }
 
@@ -626,8 +629,9 @@ struct NovelReaderView: View {
     }
 
     /// Абзац показался на экране: запоминаем его и сохраняем позицию с небольшой паузой.
-    private func blockSeen(_ id: Int) {
+    private func blockSeen(_ id: Int, restored: Bool = false) {
         guard activeChapter, restoreBlock == nil, blockTracker.value != id else { return }
+        if !restored { scrollOffset = nil }
         blockTracker.value = id
         blockTracker.pending?.cancel()
         let work = DispatchWorkItem { persistPos() }
@@ -644,26 +648,31 @@ struct NovelReaderView: View {
             let page = pages[min(max(pageIndex, 0), pages.count - 1)].anchor
             let pct = pageIndex >= pages.count ? 100 : min(100, pageIndex * 100 / max(pages.count - 1, 1))
             let block = page.imageBlockID ?? DesktopNovelPolicy.block(at: page.offset, in: anchors)?.blockID
-            ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: page.offset, b: block ?? 0,
+            let offset = logicalOffset ?? page.offset
+            ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: offset, b: block ?? 0,
                                                     pct: pct, t: now, novelBlockID: block))
         } else {
             guard restoreBlock == nil, let block = anchors.first(where: { $0.blockID == visibleBlock }) else { return }
             let i = anchors.firstIndex(of: block) ?? 0
             let pct = i * 100 / max(anchors.count - 1, 1)
-            ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: block.offset, b: block.blockID,
+            ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: scrollOffset ?? block.offset, b: block.blockID,
                                                     pct: pct, t: now, novelBlockID: block.blockID))
         }
     }
 
     private func changeMode(from old: String, to new: String) {
         guard activeChapter, old != new else { return }
-        if new == "scroll", !pages.isEmpty {
-            let anchor = pages[min(pageIndex, pages.count - 1)].anchor
-            restoreBlock = anchor.imageBlockID ?? DesktopNovelPolicy.block(at: anchor.offset, in: anchors)?.blockID
+        if new == "scroll" {
             paginating = false
+            if !pages.isEmpty {
+                let anchor = pages[min(pageIndex, pages.count - 1)].anchor
+                restoreBlock = anchor.imageBlockID ?? DesktopNovelPolicy.block(at: anchor.offset, in: anchors)?.blockID
+                scrollOffset = logicalOffset ?? anchor.offset
+            }
+            pendingOffset = nil; pendingImageBlock = nil
         } else if new == "pages", pendingOffset == nil, let block = anchors.first(where: { $0.blockID == visibleBlock }) {
-            pendingOffset = block.offset
-            pendingImageBlock = block.blockID
+            pendingOffset = scrollOffset ?? block.offset
+            pendingImageBlock = block.length == 0 ? block.blockID : nil
         }
     }
 
@@ -706,6 +715,7 @@ struct NovelReaderView: View {
     private func jumpTo(offset: Int, chapterID cid: Int) {
         guard let ci = chapters.firstIndex(where: { $0.id == cid }) else { return }
         if ci == index, mode == "pages", let p = pageFor(offset: offset) {
+            logicalOffset = offset
             withAnimation { pageIndex = p }
         } else {
             persistPos()
@@ -761,16 +771,22 @@ struct NovelReaderView: View {
         let al: NSTextAlignment = justify ? .justified : .natural
         let ind: CGFloat = indentOn ? CGFloat(fontSize) * 1.4 : 0
         let fam = family, ab = boldOn
-        let result = await Task.detached(priority: .userInitiated) {
+        // Rapid window resize should cancel obsolete layout work instead of launching many TextKit passes.
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        let work = Task.detached(priority: .userInitiated) {
             NovelPaginator.paginate(blocks: list, title: title, size: size, fontSize: fs,
                                     serif: sf, lineGap: lg, color: col, bodyAlign: al, firstIndent: ind,
                                     family: fam, allBold: ab)
-        }.value
+        }
+        let result = await withTaskCancellationHandler(operation: { await work.value },
+                                                       onCancel: { work.cancel() })
         guard !Task.isCancelled, generation == loadGeneration, mode == "pages" else { return }
         pages = result
-        let offset = pendingOffset ?? oldAnchor?.offset ?? 0
+        let offset = pendingOffset ?? logicalOffset ?? oldAnchor?.offset ?? 0
         let image = pendingOffset != nil ? pendingImageBlock : oldAnchor?.imageBlockID
         pageIndex = pageFor(offset: offset, imageBlockID: image) ?? 0
+        logicalOffset = offset
         pendingOffset = nil; pendingImageBlock = nil
         paginating = false
         persistPos()
@@ -935,7 +951,7 @@ struct NovelReaderView: View {
                     if let target = restoreBlock {
                         guard let frame = frames[target], frame.maxY > 0, frame.minY < geo.size.height else { return }
                         restoreBlock = nil
-                        blockSeen(target)
+                        blockSeen(target, restored: true)
                     } else if let id = DesktopNovelPolicy.visibleBlock(frames, height: geo.size.height) {
                         blockSeen(id)
                     }
@@ -1061,7 +1077,11 @@ struct NovelReaderView: View {
                            onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) })
         }
         .macSheet(isPresented: $showSearch) {
-            ChapterSearchSheet(pages: pages) { p in withAnimation { pageIndex = p } }
+            ChapterSearchSheet(pages: pages) { p in
+                guard pages.indices.contains(p) else { return }
+                logicalOffset = pages[p].anchor.offset
+                withAnimation { pageIndex = p }
+            }
         }
         .macSheet(item: $noteFor) { r in
             NoteSheet(title: r.title, initial: r.initial, onSave: r.save)
@@ -1113,6 +1133,7 @@ struct NovelReaderView: View {
             pendingImageBlock = pendingImageBlock ?? (oldBlock?.length == 0 ? oldBlock?.blockID : nil)
         } else {
             restoreBlock = block?.blockID
+            scrollOffset = offset
             pendingOffset = nil; pendingImageBlock = nil
         }
     }
@@ -1125,7 +1146,7 @@ struct NovelReaderView: View {
         loadedChapterID = nil
         loading = true; paginating = false
         error = nil; debug = ""; blocks = []; pages = []; anchors = []; pageIndex = 0
-        restoreBlock = nil
+        restoreBlock = nil; scrollOffset = nil; logicalOffset = nil
         blockTracker.reset()
         ReadStore.shared.mark(readKey, ch.id)
         SiteSync.view(novelID: novel.id, chapterID: ch.id, site: networkSite)

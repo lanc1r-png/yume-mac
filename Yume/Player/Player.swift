@@ -227,11 +227,10 @@ final class PlayerViewModel: ObservableObject {
             }
         }
         do {
-            let loaded = try await AnimelibAPI.shared.variants(episodeID: episodeID, site: site)
-            let note = await AnimelibAPI.shared.variantNote
+            let result = try await AnimelibAPI.shared.variantsWithNote(episodeID: episodeID, site: site)
             guard self.revision == loadID, self.episodeID == episodeID, !Task.isCancelled else { return }
-            variants = loaded
-            sourceNote = note
+            variants = result.variants
+            sourceNote = result.note
             isLoading = false
             if let first = variants.first { select(variants.first(where: { $0.title == prevTitle }) ?? first) }
             return
@@ -268,7 +267,8 @@ final class PlayerViewModel: ObservableObject {
                 pickQuality(qualities[index])
             }
         } else {
-            attempts = [(v.url, AnimelibAPI.shared.playbackHeaders)]
+            attempts = AnimePlaybackPolicy.attempts(urls: [v.url], fallbackHeaders: [AnimelibAPI.shared.playbackHeaders])
+                .map { ($0.url, $0.headers) }
             attemptIndex = 0; attemptLog = []
             runAttempt()
         }
@@ -299,9 +299,12 @@ final class PlayerViewModel: ObservableObject {
         resetPlayer()
         showWeb = false
         currentQuality = q.id
+        playbackError = nil
         lastQualityTitle = q.title
         if current?.isWeb == true {
-            attempts = [(q.url, ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua])]
+            attempts = AnimePlaybackPolicy.attempts(urls: [q.url], fallbackHeaders: [
+                ["Referer": "https://kodikplayer.com/", "Origin": "https://kodikplayer.com", "User-Agent": Kodik.ua]
+            ]).map { ($0.url, $0.headers) }
             attemptIndex = 0; attemptLog = []
             runAttempt()
         } else {
@@ -313,13 +316,10 @@ final class PlayerViewModel: ObservableObject {
     private func playNative(_ q: PlayableVariant) {
         let sets: [[String: String]] = [
             AnimelibAPI.shared.playbackHeaders,
-            ["Referer": "https://animelib.org/", "Origin": "https://animelib.org"],
-            [:]
+            ["Referer": "https://animelib.org/", "Origin": "https://animelib.org"]
         ]
-        attempts = []
-        for u in [q.url] + q.alts {
-            for h in sets { attempts.append((u, h)) }
-        }
+        attempts = AnimePlaybackPolicy.attempts(urls: [q.url] + q.alts, fallbackHeaders: sets)
+            .map { ($0.url, $0.headers) }
         attemptIndex = 0
         attemptLog = []
         playbackError = nil
@@ -339,7 +339,8 @@ final class PlayerViewModel: ObservableObject {
             playbackError = nil
             let target = DesktopPlaybackPolicy.position(lastPosition, duration: item.duration.seconds) ?? 0
             let finish: @MainActor () -> Void = { [weak self, weak p, weak item] in
-                guard let self, let p, let item, p === self.player, item === p.currentItem else { return }
+                guard let self, let p, let item, p === self.player, item === p.currentItem,
+                      item.status == .readyToPlay else { return }
                 self.ready = true
                 self.buffering = false
                 if self.wantsPlay { p.playImmediately(atRate: Float(self.speed)) }
@@ -611,9 +612,13 @@ final class PlayerViewModel: ObservableObject {
         guard ready, let p = player else { return }
         let pos = p.currentTime().seconds
         let dur = p.currentItem?.duration.seconds ?? 0
-        if pos.isFinite, pos > 1, episodeID != 0 {
-            lastPosition = pos
-            ProgressStore.shared.update(episodeID, position: pos, duration: dur.isFinite ? dur : 0)
+        if let position = DesktopPlaybackPolicy.position(pos, duration: dur), episodeID != 0 {
+            // Keep a deliberate scrub to zero, without overwriting a resume point on an unopened item.
+            let hadPosition = lastPosition > 1
+            lastPosition = position
+            if position > 1 || hadPosition {
+                ProgressStore.shared.update(episodeID, position: position, duration: dur)
+            }
         }
     }
 

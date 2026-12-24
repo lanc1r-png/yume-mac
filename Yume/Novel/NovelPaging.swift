@@ -70,6 +70,7 @@ enum NovelPaginator {
         var ranges: [NSRange] = []
         var loc = 0
         while loc < text.length && ranges.count < 3000 {
+            if Task.isCancelled { return [] }
             let tc = NSTextContainer(size: size)
             tc.lineFragmentPadding = 0
             lm.addTextContainer(tc)
@@ -134,6 +135,7 @@ enum NovelPaginator {
         let body = font(fontSize, serif: serif)
         add(title + "\n", font(fontSize + 6, serif: serif, bold: true), style(spacing: fontSize))
         for b in blocks {
+            if Task.isCancelled { return [] }
             switch b {
             case .paragraph(_, let t):
                 add(t + "\n", body, style(spacing: fontSize * 0.6, align: bodyAlign, first: firstIndent))

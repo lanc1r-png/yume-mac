@@ -183,7 +183,7 @@ actor AnimelibAPI {
     private let apiURL = "https://api.cdnlibs.org/api"
     private let session: URLSession
     private let decoder = JSONDecoder()
-    private var cachedServers: [VideoServer]?
+    private var cachedServers: [String: [VideoServer]] = [:]
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -600,7 +600,7 @@ actor AnimelibAPI {
     private(set) var variantNote = ""
 
     private func videoServers(site: LibSite) async throws -> [VideoServer] {
-        if let c = cachedServers, !c.isEmpty { return c }
+        if let c = cachedServers[site.key], !c.isEmpty { return c }
         let q = [URLQueryItem(name: "fields[]", value: "videoServers")]
         let data = try await rawData("/constants", query: q, site: site)
         guard let root = J.obj(data) as? [String: Any] else { return [] }
@@ -610,11 +610,16 @@ actor AnimelibAPI {
             guard let u = J.str(e["url"]) else { return nil }
             return VideoServer(id: J.str(e["id"]), label: J.str(e["label"]), url: u)
         }
-        if !list.isEmpty { cachedServers = list }
+        if !list.isEmpty { cachedServers[site.key] = list }
         return list
     }
 
     func variants(episodeID: Int, site: LibSite = LibSite.current) async throws -> [PlayableVariant] {
+        let result = try await variantsWithNote(episodeID: episodeID, site: site)
+        return result.variants
+    }
+
+    func variantsWithNote(episodeID: Int, site: LibSite) async throws -> (variants: [PlayableVariant], note: String) {
         let token = Keychain.get("lib.token")
         async let dataTask = rawData("/episodes/\(episodeID)", token: token, site: site)
         async let serversTask = videoServers(site: site)
@@ -687,7 +692,7 @@ actor AnimelibAPI {
 
         let result = native + web
         if result.isEmpty { throw APIError.noVideo }
-        return result
+        return (result, note)
     }
 
     private func absolute(_ href: String, base: String) -> String {
