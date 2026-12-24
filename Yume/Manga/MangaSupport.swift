@@ -22,8 +22,10 @@ struct MangaPageView: View {
     let onTap: (CGFloat) -> Void
     var onSwipeUp: (() -> Void)? = nil
     var onTurn: ((Int) -> Void)? = nil
+    var onUnavailableTap: (() -> Void)? = nil
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var slow = false
     @State private var note = ""
     @State private var attempt = 0
     @State private var scale: CGFloat = 1
@@ -89,29 +91,11 @@ struct MangaPageView: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { onTap(0.5) }
-        } else if failed {
-            Button { failed = false; attempt += 1 } label: {
-                VStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise").font(.title3)
-                    Text("Страница \(page.id + 1) не загрузилась. Нажми, чтобы повторить.")
-                        .font(.footnote).multilineTextAlignment(.center)
-                    if !note.isEmpty {
-                        Text(note).font(.caption2).opacity(0.6).multilineTextAlignment(.center)
-                    }
-                }
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(20)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 160)
-                .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
-            }
         } else {
-            ZStack {
-                Color.white.opacity(0.04)
-                ProgressView().tint(.white)
-            }
-            .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+            unavailablePage
+                .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 180)
         }
     }
 
@@ -127,28 +111,61 @@ struct MangaPageView: View {
                 ZoomableImageView(image: image, dim: dim, onTap: onTap, onSwipeUp: onSwipeUp, onTurn: onTurn)
                     .frame(width: size.width, height: size.height)
             }
-        } else if failed {
-            Button { failed = false; attempt += 1 } label: {
-                VStack(spacing: 10) {
-                    Image(systemName: "arrow.clockwise").font(.title2)
-                    Text("Страница \(page.id + 1) не загрузилась. Нажми, чтобы повторить.")
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
+        } else {
+            unavailablePage.frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func revealControls() {
+        if let onUnavailableTap { onUnavailableTap() }
+        else { onTap(0.5) }
+    }
+
+    private var unavailablePage: some View {
+        ZStack {
+            Color.white.opacity(0.04)
+                .contentShape(Rectangle())
+                .onTapGesture { revealControls() }
+            VStack(spacing: 10) {
+                if failed {
+                    Image(systemName: "exclamationmark.circle").font(.title2)
+                    Text("Страница \(page.id + 1) не загрузилась")
+                        .font(.subheadline.weight(.medium))
                     if !note.isEmpty {
-                        Text(note).font(.caption2).opacity(0.6).multilineTextAlignment(.center)
+                        Text(note).font(.caption2).foregroundStyle(.white.opacity(0.7))
+                            .multilineTextAlignment(.center).lineLimit(3)
+                    }
+                } else {
+                    ProgressView().tint(.white)
+                    Text(slow ? "Загрузка затянулась" : "Загрузка страницы \(page.id + 1)…").font(.footnote)
+                }
+                Button("Показать меню") { revealControls() }
+                if failed || slow {
+                    Button("Повторить") {
+                        revealControls()
+                        failed = false
+                        slow = false
+                        attempt += 1
                     }
                 }
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(24)
-                .frame(width: size.width, height: size.height)
             }
-        } else {
-            ProgressView().tint(.white).frame(width: size.width, height: size.height)
+            .foregroundStyle(.white)
+            .buttonStyle(.bordered)
+            .tint(.white)
+            .multilineTextAlignment(.center)
+            .padding(12)
+        }
+        .task(id: "\(page.cacheKey)-\(attempt)") {
+            guard !failed else { return }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, image == nil, !failed else { return }
+            slow = true
         }
     }
 
     private func load() async {
         failed = false
+        slow = false
         if let img = await MangaImageStore.shared.image(for: page) {
             guard !Task.isCancelled else { return }
             // Do not animate the size of long strip placeholders during restoration.

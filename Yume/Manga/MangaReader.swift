@@ -23,6 +23,9 @@ struct MangaReaderView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var chromeHidden = false
+    @State private var chapterAttempt = 0
+    @State private var chapterLoadSlow = false
+    @State private var chapterEndNotice = false
     @AppStorage("manga.mac.fill") private var fillWidth = false
     @AppStorage("manga.mac.counter") private var showCounter = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -118,7 +121,6 @@ struct MangaReaderView: View {
     private var pageCounter: String {
         guard !pages.isEmpty else { return "…" }
         if sliding { return "\(Int(sliderValue) + 1) / \(pages.count)" }
-        if !vertical && current == pages.count { return "Конец главы" }
         if doublePage, let range = currentSpread, range.lowerBound != range.upperBound {
             return "\(range.lowerBound + 1)–\(range.upperBound + 1) / \(pages.count)"
         }
@@ -189,10 +191,10 @@ struct MangaReaderView: View {
         return p.rendered(viewport: size, scale: displayScale, fit: !vertical && !widthFillActive)
     }
 
-    private func persistPos() {
+    private func persistPos(at page: Int? = nil) {
         guard let ch = chapter, activeChapter, visionMode != nil || pendingPage == nil else { return }
-        let n = DesktopReaderPolicy.clamp(visionMode != nil ? visionPage : shown, count: pages.count)
-        let pct = pages.count > 1 ? n * 100 / (pages.count - 1) : 0
+        let n = DesktopReaderPolicy.clamp(page ?? (visionMode != nil ? visionPage : shown), count: pages.count)
+        let pct = pages.count > 1 ? n * 100 / (pages.count - 1) : 100
         ReadPosStore.shared.set(readKey, ReadPos(c: ch.id, p: n, b: 0, pct: pct, t: Int(Date().timeIntervalSince1970),
                                                n: pages.count, mangaPageID: pages[n].sourceID))
     }
@@ -211,9 +213,12 @@ struct MangaReaderView: View {
         selectChapter(n)
     }
 
-    private func selectChapter(_ newIndex: Int) {
+    private func selectChapter(_ newIndex: Int, completedCurrent: Bool = false) {
         guard visionMode == nil, chapters.indices.contains(newIndex), newIndex != index else { return }
-        persistPos()
+        persistPos(at: completedCurrent ? pages.count - 1 : nil)
+        chapterEndNotice = false
+        chapterLoadSlow = false
+        error = nil
         cancelPageExport()
         autoAdvanceTask?.cancel()
         preloadTask?.cancel()
@@ -232,12 +237,21 @@ struct MangaReaderView: View {
 
     private func turn(_ delta: Int) {
         guard activeChapter, !vertical else { return }
-        let n = doublePage
-            ? DesktopReaderPolicy.turnSpread(from: current, delta: delta, plan: spreadPlan, count: pages.count)
-            : current + delta
-        guard (0...pages.count).contains(n), n != current else { return }
-        direction = delta > 0 ? 1 : -1
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: effAnim == "book" ? 0.32 : 0.22)) { current = n }
+        let action = DesktopReaderPolicy.pagedTurn(from: current, delta: delta, count: pages.count,
+            spreadPlan: doublePage ? spreadPlan : nil, hasNextChapter: chapters.indices.contains(index + 1))
+        switch action {
+        case .stay: return
+        case .page(let n):
+            chapterEndNotice = false
+            direction = delta > 0 ? 1 : -1
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: effAnim == "book" ? 0.32 : 0.22)) { current = n }
+        case .nextChapter:
+            selectChapter(index + 1, completedCurrent: true)
+        case .finished:
+            current = pages.count - 1
+            persistPos(at: current)
+            chapterEndNotice = true
+        }
     }
 
     private func pagesReady() -> Bool {
@@ -291,6 +305,20 @@ struct MangaReaderView: View {
         }
     }
 
+    private func revealChrome() {
+        if autoOn { setAuto(false) }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { chromeHidden = false }
+    }
+
+    private func retryChapter() {
+        loadGeneration = UUID()
+        error = nil
+        loading = true
+        chapterLoadSlow = false
+        chapterAttempt += 1
+        revealChrome()
+    }
+
     private func handleTap(_ x: CGFloat) {
         if vertical && autoOn {
             setAuto(false)
@@ -329,10 +357,8 @@ struct MangaReaderView: View {
     private var fillView: some View {
         ScrollView(.vertical) {
             Group {
-                if current < pages.count {
-                    MangaPageView(page: render(pages[current]), vertical: true, autoBG: effAutoBG, onTap: handleTap)
-                } else {
-                    endCard.frame(height: 420)
+                if pages.indices.contains(current) {
+                    MangaPageView(page: render(pages[current]), vertical: true, autoBG: effAutoBG, onTap: handleTap, onUnavailableTap: revealChrome)
                 }
             }
             .background(ScrollFinder { scroller.scrollView = $0 })
@@ -364,7 +390,6 @@ struct MangaReaderView: View {
     /// Прокрутка внутри страницы; дошли до края — следующая или предыдущая страница.
     private func fillStep(_ dir: CGFloat, page: Bool) {
         guard activeChapter else { return }
-        if current == pages.count { if dir < 0 { turn(-1) }; return }
         guard let sv = scroller.scrollView, let doc = sv.documentView else { turn(dir > 0 ? 1 : -1); return }
         let clip = sv.contentView
         let maxY = max(doc.frame.height - clip.bounds.height, 0)
@@ -409,7 +434,7 @@ struct MangaReaderView: View {
     private func spreadPage(_ id: Int, slot: Int, slots: Int) -> some View {
         MangaPageView(page: render(pages[id]), autoBG: effAutoBG,
                       onTap: { x in handleSpreadTap(page: id, slot: slot, slots: slots, x: x) },
-                      onTurn: turn)
+                      onTurn: turn, onUnavailableTap: revealChrome)
     }
 
     private func spreadWidth(_ page: MangaPage, slot: CGSize) -> CGFloat {
@@ -444,13 +469,10 @@ struct MangaReaderView: View {
             Group {
                 if doublePage {
                     if let range = currentSpread { spreadView(range) }
-                    else { endCard }
                 } else if widthFillActive {
                     fillView
                 } else if current < pages.count {
-                    MangaPageView(page: render(pages[current]), autoBG: effAutoBG, onTap: handleTap, onTurn: turn)
-                } else {
-                    endCard
+                    MangaPageView(page: render(pages[current]), autoBG: effAutoBG, onTap: handleTap, onTurn: turn, onUnavailableTap: revealChrome)
                 }
             }
             .id(doublePage ? (currentSpread?.lowerBound ?? current) : current)
@@ -466,7 +488,7 @@ struct MangaReaderView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(pages) { p in
-                            MangaPageView(page: render(p), vertical: true, autoBG: effAutoBG, onTap: handleTap)
+                            MangaPageView(page: render(p), vertical: true, autoBG: effAutoBG, onTap: handleTap, onUnavailableTap: revealChrome)
                                 .id(p.id)
                                 .background(GeometryReader { frame in
                                     Color.clear.preference(key: DesktopPageFrames.self,
@@ -530,22 +552,24 @@ struct MangaReaderView: View {
     }
 
     private var topBar: some View {
-        GlassGroup(spacing: 10) {
         HStack(spacing: 10) {
             Button { dismiss() } label: {
                 Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                     .frame(width: 46, height: 46)
-                    .liquidGlass(Circle())
+                    .readerChrome(Circle())
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(novel.displayTitle).font(.footnote.bold()).lineLimit(1)
+            .help("Закрыть читалку (Esc)")
+            .accessibilityLabel("Закрыть читалку")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(novel.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
                 if let c = chapter {
-                    Text("Том \(c.volume) · Глава \(c.number)").font(.caption2).opacity(0.7)
+                    Text("Том \(c.volume) · Глава \(c.number)").font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
             }
             .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .liquidGlass(Capsule())
+            .frame(maxWidth: 360, minHeight: 46, alignment: .leading)
+            .readerChrome(Capsule())
+            Spacer(minLength: 8)
             HStack(spacing: 0) {
                 if !vertical && !doublePage {
                     Button { fillWidth.toggle() } label: {
@@ -582,9 +606,10 @@ struct MangaReaderView: View {
                 }
             }
             .padding(.horizontal, 4)
-            .liquidGlass(Capsule())
+            .readerChrome(Capsule())
         }
-        }
+        .buttonStyle(.plain)
+        .tint(.white)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 12)
@@ -631,6 +656,17 @@ struct MangaReaderView: View {
                     spreadBinding(\.spreadRTL, $spreadRTL).wrappedValue = !effectiveRTL
                 } label: {
                     Label(effectiveRTL ? "Переключить слева направо" : "Переключить справа налево", systemImage: "arrow.left.arrow.right")
+                }
+                Menu("Зазор между страницами") {
+                    ForEach([0, 4, 8, 16, 24], id: \.self) { gap in
+                        Button {
+                            spreadBinding(\.spreadGap, $spreadGap).wrappedValue = Double(gap)
+                        } label: {
+                            let name = gap == 0 ? "Без зазора" : "\(gap) пт"
+                            if effectiveGap == CGFloat(gap) { Label(name, systemImage: "checkmark") }
+                            else { Text(name) }
+                        }
+                    }
                 }
             }
             Divider()
@@ -719,26 +755,63 @@ struct MangaReaderView: View {
                 .disabled(!activeChapter)
                 if !vertical {
                     Button { turn(1) } label: { Image(systemName: "chevron.right").frame(width: 36, height: 40) }
-                        .disabled(current >= pages.count).help(doublePage ? "Следующий разворот (→)" : "Следующая страница (→)")
+                        .disabled(!activeChapter).help(doublePage ? "Следующий разворот или глава (→)" : "Следующая страница или глава (→)")
                 }
                 Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 48, height: 40) }
                     .disabled(index + 1 >= chapters.count)
             }
         }
+        .buttonStyle(.plain)
+        .tint(.white)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 4)
-        .liquidGlass(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .readerChrome(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .frame(maxWidth: 620)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
     }
 
+    private var chapterUnavailable: some View {
+        VStack(spacing: 12) {
+            if loading {
+                ProgressView().tint(.white)
+                Text(chapterLoadSlow ? "Загрузка занимает больше времени" : "Загрузка главы…")
+                    .font(.subheadline)
+            } else {
+                Image(systemName: "exclamationmark.circle").font(.title2)
+                Text("Не удалось загрузить главу").font(.headline)
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center).lineLimit(4)
+                }
+            }
+            HStack {
+                Button("Показать меню") { revealChrome() }
+                if !loading || chapterLoadSlow { Button("Повторить") { retryChapter() } }
+                Button("Закрыть") { dismiss() }
+            }
+            .buttonStyle(.bordered)
+            .tint(.white)
+        }
+        .foregroundStyle(.white)
+        .padding(24)
+        .frame(maxWidth: 460)
+        .task(id: chapterAttempt) {
+            guard loading else { return }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, loading else { return }
+            chapterLoadSlow = true
+        }
+    }
+
     private var readerSurface: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { revealChrome() }
 
             Group {
             if activeChapter {
@@ -753,16 +826,7 @@ struct MangaReaderView: View {
             if effWarm > 0.001 {
                 Color(red: 1, green: 0.6, blue: 0.2).opacity(effWarm * 0.5).ignoresSafeArea().allowsHitTesting(false)
             }
-            if loading {
-                ProgressView().tint(.white)
-            }
-            if let e = error {
-                VStack(spacing: 10) {
-                    Text(e).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-                    Button("Повторить") { Task { await load() } }
-                }
-                .padding(24)
-            }
+            if loading || error != nil { chapterUnavailable }
 
             VStack {
                 if !chromeHidden { topBar.transition(.move(edge: .top).combined(with: .opacity)) }
@@ -781,6 +845,22 @@ struct MangaReaderView: View {
                 }
                 .allowsHitTesting(false)
             }
+            if chapterEndNotice {
+                VStack {
+                    Spacer()
+                    Text("Это последняя доступная глава")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .readerChrome(Capsule())
+                        .padding(.bottom, chromeHidden ? 48 : 110)
+                }
+                .allowsHitTesting(false)
+                .task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if !Task.isCancelled { chapterEndNotice = false }
+                }
+            }
             // маленький счётчик страниц, пока меню скрыто
             if chromeHidden, showCounter, activeChapter {
                 VStack {
@@ -789,7 +869,7 @@ struct MangaReaderView: View {
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 12).padding(.vertical, 5)
-                        .liquidGlass(Capsule())
+                        .readerChrome(Capsule())
                         .padding(.bottom, 10)
                 }
                 .allowsHitTesting(false)
@@ -821,8 +901,12 @@ struct MangaReaderView: View {
             }
             .disabled(visionMode != nil || showSavePage || exportError != nil || vertical || loading || showComments || showSettings || showChapters)
             // F (код 3) работает и в русской раскладке
-            KeyCodeShortcut(keyCode: 3, enabled: visionMode == nil && !showSavePage && exportError == nil && !loading && !showComments && !showSettings && !showChapters) {
+            KeyCodeShortcut(keyCode: 3, enabled: visionMode == nil && !showSavePage && exportError == nil && !showComments && !showSettings && !showChapters) {
                 toggleFullscreenOnly()
+            }
+            .frame(width: 0, height: 0)
+            KeyCodeShortcut(keyCode: 4, enabled: visionMode == nil && !showSavePage && exportError == nil && !showComments && !showSettings && !showChapters) {
+                revealChrome()
             }
             .frame(width: 0, height: 0)
             ZStack {
@@ -839,7 +923,11 @@ struct MangaReaderView: View {
             ZStack {
                 KeyShortcut(.leftArrow, .command) { go(-1) }
                 KeyShortcut(.rightArrow, .command) { go(1) }
-                KeyShortcut(.escape) { if MacFullscreen.isOn { toggleFullscreenOnly() } else { dismiss() } }
+                KeyShortcut(.escape) {
+                    if MacFullscreen.isOn { toggleFullscreenOnly() }
+                    else if chromeHidden { revealChrome() }
+                    else { dismiss() }
+                }
             }
             .disabled(visionMode != nil || showSavePage || exportError != nil || showComments || showSettings || showChapters)
         }
@@ -857,7 +945,7 @@ struct MangaReaderView: View {
 
     private var readerLifecycle: some View {
         readerShell
-        .task(id: index) { await load() }
+        .task(id: "\(index)-\(chapterAttempt)") { await load() }
         .onChange(of: current) { _, v in
             Haptics.select()
             if visionMode == nil && !vertical && v < pages.count { preload(from: v) }
@@ -1032,6 +1120,7 @@ struct MangaReaderView: View {
     private func load() async {
         let generation = UUID()
         loadGeneration = generation
+        chapterLoadSlow = false
         guard let ch = chapter, let slug = novel.slugUrl else {
             loading = false
             error = "Не удалось определить главу."
@@ -1078,6 +1167,17 @@ struct MangaReaderView: View {
             self.error = error.localizedDescription
             loading = false
         }
+    }
+}
+
+private extension View {
+    func readerChrome<S: InsettableShape>(_ shape: S) -> some View {
+        background(Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.97), in: shape)
+            .overlay {
+                shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
     }
 }
 

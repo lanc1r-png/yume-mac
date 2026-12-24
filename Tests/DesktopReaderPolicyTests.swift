@@ -63,6 +63,19 @@ struct DesktopReaderPolicyTests {
         newPrefs.spreadCover = true
         let restoredPrefs = try! JSONDecoder().decode(MangaTitlePrefs.self, from: JSONEncoder().encode(newPrefs))
         precondition(restoredPrefs == newPrefs)
+        precondition(p.pagedTurn(from: 4, delta: 1, count: 5, spreadPlan: ordinary, hasNextChapter: true) == .nextChapter)
+        precondition(p.pagedTurn(from: 4, delta: 1, count: 5, spreadPlan: ordinary, hasNextChapter: false) == .finished)
+        let even = p.spreads(ratios: [1.5, 1.5, 1.5, 1.5])
+        precondition(p.pagedTurn(from: 2, delta: 1, count: 4, spreadPlan: even, hasNextChapter: true) == .nextChapter)
+        precondition(p.pagedTurn(from: 3, delta: 1, count: 4, spreadPlan: even, hasNextChapter: true) == .nextChapter)
+        precondition(p.pagedTurn(from: 1, delta: 1, count: 4, spreadPlan: even, hasNextChapter: true) == .page(2))
+        precondition(p.pagedTurn(from: 0, delta: -1, count: 4, hasNextChapter: true) == .stay)
+        precondition(p.pagedTurn(from: 1, delta: -1, count: 4, spreadPlan: even, hasNextChapter: true) == .stay)
+        precondition(p.pagedTurn(from: 3, delta: -1, count: 4, spreadPlan: even, hasNextChapter: true) == .page(0))
+        precondition(p.pagedTurn(from: 0, delta: 1, count: 1, hasNextChapter: true) == .nextChapter)
+        precondition(p.pagedTurn(from: 3, delta: 1, count: 4, hasNextChapter: true) == .nextChapter)
+        precondition(p.pagedTurn(from: 0, delta: 1, count: 1, hasNextChapter: false) == .finished)
+        precondition(p.pagedTurn(from: 0, delta: 1, count: 0, hasNextChapter: true) == .stay)
         print("Desktop reader policy tests passed")
     }
 }

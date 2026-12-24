@@ -36,7 +36,7 @@ enum DesktopReaderPolicy {
         plan.first { $0.contains(page) }
     }
 
-    /// The end card is a logical sentinel, not a real image.
+    /// The chapter boundary is a logical sentinel, not a real image.
     static func turnSpread(from page: Int, delta: Int, plan: [ClosedRange<Int>], count: Int) -> Int {
         guard count > 0, delta != 0, !plan.isEmpty else { return page }
         if page == count { return delta < 0 ? (plan.last?.lowerBound ?? 0) : count }
@@ -45,6 +45,23 @@ enum DesktopReaderPolicy {
         if target >= plan.count { return count }
         if target < 0 { return plan[0].lowerBound }
         return plan[target].lowerBound
+    }
+
+    enum PagedTurn: Equatable {
+        case stay, page(Int), nextChapter, finished
+    }
+
+    /// The sentinel is internal only; crossing the last actual image should
+    /// immediately open the next chapter or leave the final image on screen.
+    static func pagedTurn(from page: Int, delta: Int, count: Int,
+                          spreadPlan: [ClosedRange<Int>]? = nil, hasNextChapter: Bool) -> PagedTurn {
+        guard count > 0, (0..<count).contains(page), delta != 0 else { return .stay }
+        if delta < 0, let first = spreadPlan?.first, first.contains(page) { return .stay }
+        let target = spreadPlan.map { turnSpread(from: page, delta: delta, plan: $0, count: count) }
+            ?? (page + (delta > 0 ? 1 : -1))
+        if target >= count { return hasNextChapter ? .nextChapter : .finished }
+        guard target >= 0, target != page else { return .stay }
+        return .page(target)
     }
 
     static func visualPages(_ range: ClosedRange<Int>, rightToLeft: Bool) -> [Int] {

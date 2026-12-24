@@ -37,6 +37,14 @@ Existing offline features remain legacy and must not be presented as the complet
 - Preserve explicit custom cancellation (including restoring an unsaved novel theme); Escape/Command-W use the visible cancel action on the attached sheet, not the underlying reader or player. System alerts retain their native actions. The fullscreen player behavior itself is a separate RC2 follow-up.
 - Extend the existing isolated startup smoke check to require the three visible native window controls on launch routes. Manual acceptance on the Mac must still check key equivalents, nested sheets, profile crop, comments and window placement after switching displays.
 
+## RC2 — reader follow-up from MacBook testing
+
+- Single-page and spread modes advance directly to the next chapter on the next page turn, with no synthetic end screen. If there is no next chapter, retain the final page or spread and briefly show a notice. Vertical scroll retains its separate chapter footer and optional auto-advance.
+- Save the actual final page when advancing beyond it, including an even-length final spread. The chapter transition uses the existing chapter-loading path.
+- Compact matte, high-contrast reader header and footer replace image-distorting glass, retaining toolbar actions and the accent slider. Quick spread menu adds gap presets (0/4/8/16/24 pt); the existing default and per-title preference are unchanged.
+- Click an unavailable page or background to reveal controls; page and chapter loading/error placeholders offer explicit menu recovery. Retry is available after failure or eight seconds of waiting, and chapter loading also offers Close. F, H (show menus) and Escape remain usable during loading; image retries respect existing request coalescing.
+- Added deterministic tests for page-turn boundaries, including first/final pairs, odd chapter lengths, one-page chapters and absent next chapters. Actual build, gestures, visual contrast and network interruption recovery need Mac verification.
+
 ## Install after the required CI checks succeed
 
 Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.
