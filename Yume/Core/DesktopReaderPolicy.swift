@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Shared, UI-independent rules for the desktop reader.
 enum DesktopReaderPolicy {
