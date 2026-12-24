@@ -183,6 +183,8 @@ final class YumeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A checkpoint/import may be in flight on the background worker.
+        if BackupManager.isRestoring { return .terminateCancel }
         // Do not overwrite restored defaults with model state from before the import.
         if BackupManager.didRestore {
             UserDefaults.standard.synchronize()

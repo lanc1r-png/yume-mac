@@ -18,6 +18,11 @@ import AppKit
 enum BackupManager {
     // Root may autosave in a background task while settings imports a backup.
     private static let lock = NSRecursiveLock()
+    private static let lifecycle = BackupLifecycleGate()
+    private static var checkpointFolder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Yume/Backups", isDirectory: true)
+    }
     private static let prefixes = ["favorites", "history", "progress", "read", "search.", "set.",
                                    "accent.", "reader.", "manga.", "novel.", "off.", "anime.player.",
                                    "activity", "bookmarks", "highlights", "favmeta", "fav.", "friends", "profile.", "quick."]
@@ -52,18 +57,25 @@ enum BackupManager {
         (try? FileManager.default.attributesOfItem(atPath: autoURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
     }   // дата последней копии, записанной самим приложением
     /// После восстановления в работающем приложении копии не пишутся, чтобы старые данные в памяти не затёрли файл.
-    private static var frozen = false
     private static var lastLifecycleAttempt: Date?
-    static var didRestore: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return frozen
+    static var didRestore: Bool { lifecycle.didRestore }
+    static var isRestoring: Bool { lifecycle.isRestoring }
+
+    /// The launch task is shared by all RootViews; never scan a backup twice.
+    static func scanAtLaunch() async -> Date? {
+        guard lifecycle.claimLaunch() else { return nil }
+        return await Task.detached(priority: .utility) { () -> Date? in
+            if let date = externalCopyDate() { return date }
+            writeAutoIfDue()
+            return nil
+        }.value
     }
 
     /// Coalesce automatic lifecycle snapshots; explicit Share still forces a fresh copy.
     static func writeAutoIfDue() {
         lock.lock(); defer { lock.unlock() }
         let now = Date()
-        guard !frozen, DesktopPerformancePolicy.backupDue(last: lastLifecycleAttempt, now: now) else { return }
+        guard !didRestore, !isRestoring, DesktopPerformancePolicy.backupDue(last: lastLifecycleAttempt, now: now) else { return }
         lastLifecycleAttempt = now
         _ = writeAuto()
     }
@@ -82,30 +94,41 @@ enum BackupManager {
         return fd
     }
 
-    /// «Не нужно»: считаем лежащую копию своей, дальше она будет обычно обновляться.
-    static func acceptExternal() {
+    /// Before acknowledging an external copy, preserve its original bytes in
+    /// Application Support. If the archive fails, the external file stays protected.
+    private static func acceptExternal() {
         lock.lock(); defer { lock.unlock() }
-        if let d = try? Data(contentsOf: autoURL), let fd = fileDate(d) {
-            UserDefaults.standard.set(fd, forKey: mineKey)
-            if let m = fileMTime() { UserDefaults.standard.set(m, forKey: mineMTimeKey) }
-        }
+        guard let m = fileMTime(),
+              (UserDefaults.standard.object(forKey: mineMTimeKey) as? Double) != m,
+              let d = try? Data(contentsOf: autoURL), let fd = fileDate(d),
+              (try? BackupFormatPolicy.makeCheckpoint(d, in: checkpointFolder, preservingExternal: true)) != nil,
+              fileMTime() == m else { return }
+        UserDefaults.standard.set(fd, forKey: mineKey)
+        UserDefaults.standard.set(m, forKey: mineMTimeKey)
+    }
+
+    static func keepCurrentData() async {
+        await Task.detached(priority: .utility) { acceptExternal() }.value
     }
 
     /// Пишет копию в папку приложения. Если там лежит чужая (новая) копия, не затирает её.
     @discardableResult
     static func writeAuto() -> URL? {
         lock.lock(); defer { lock.unlock() }
-        if frozen || externalCopyDate() != nil { return nil }
+        if didRestore || isRestoring { return nil }
         // A corrupt or newer unrecognized external file must not be overwritten either.
-        if FileManager.default.fileExists(atPath: autoURL.path) {
-            guard let m = fileMTime() else { return nil }
-            if (UserDefaults.standard.object(forKey: mineMTimeKey) as? Double) != m {
-                // A file not written/accepted by this installation is not ours to overwrite.
-                return nil
-            }
+        let existed = FileManager.default.fileExists(atPath: autoURL.path)
+        let originalTime = fileMTime()
+        if existed {
+            guard let m = originalTime,
+                  (UserDefaults.standard.object(forKey: mineMTimeKey) as? Double) == m else { return nil }
         }
         let stamp = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         guard let d = data(date: stamp) else { return nil }
+        // A copy may have arrived in Documents while we serialized our snapshot.
+        guard !didRestore, !isRestoring,
+              FileManager.default.fileExists(atPath: autoURL.path) == existed,
+              fileMTime() == originalTime else { return nil }
         do {
             try d.write(to: autoURL, options: .atomic)
             UserDefaults.standard.set(stamp, forKey: mineKey)
@@ -116,20 +139,25 @@ enum BackupManager {
         }
     }
 
-    /// Файл для кнопки «Отправить»: свежая копия или та, что уже лежит.
-    static func shareURL() -> URL? {
-        if let u = writeAuto() { return u }
-        guard let existing = try? Data(contentsOf: autoURL),
-              BackupFormatPolicy.decode(existing) != nil else { return nil }
-        return autoURL
+    /// Файл для кнопки «Отправить»: только свежая копия.
+    private static func shareURL() -> URL? {
+        writeAuto()
     }
 
-    static var lastAuto: Date? {
+    static func prepareShare() async -> URL? {
+        await Task.detached(priority: .utility) { shareURL() }.value
+    }
+
+    private static var lastAuto: Date? {
         (try? FileManager.default.attributesOfItem(atPath: autoURL.path))?[.modificationDate] as? Date
     }
 
+    static func lastAutoDate() async -> Date? {
+        await Task.detached(priority: .utility) { lastAuto }.value
+    }
+
     /// Читает копию из папки приложения.
-    static func readAppFolderCopy() -> (Data?, String) {
+    private static func readAppFolderCopy() -> (Data?, String) {
         guard FileManager.default.fileExists(atPath: autoURL.path) else {
             return (nil, "в папке приложения нет файла Yume-backup.plist")
         }
@@ -137,18 +165,42 @@ enum BackupManager {
         return (d, "")
     }
 
-    /// Возвращает число восстановленных записей.
-    @MainActor static func restore(_ data: Data) -> Int? {
-        lock.lock(); defer { lock.unlock() }
-        guard !frozen, let envelope = BackupFormatPolicy.decode(data) else { return nil }
+    struct RestoreResult: Sendable {
+        let count: Int?
+        let message: String
+    }
+
+    /// Only model flushing needs the main actor. All parsing, checkpointing,
+    /// profile file writes and synchronization run on the backup worker.
+    @MainActor static func restoreAppFolderCopy() async -> RestoreResult {
+        guard lifecycle.beginRestore() else {
+            return RestoreResult(count: nil, message: "Восстановление уже выполняется или нужен перезапуск.")
+        }
+        defer { lifecycle.endRestore() }
         ProgressStore.shared.flush()
         ReadPosStore.shared.flush()
         ActivityStore.shared.flush()
-        guard let checkpoint = self.data() else { return nil }
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Yume/Backups", isDirectory: true)
-        // If the safety copy cannot be written (e.g. disk full), leave the current data intact.
-        guard (try? BackupFormatPolicy.makeCheckpoint(checkpoint, in: folder)) != nil else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            restoreOnWorker()
+        }.value
+    }
+
+    private static func restoreOnWorker() -> RestoreResult {
+        lock.lock(); defer { lock.unlock() }
+        let (raw, reason) = readAppFolderCopy()
+        guard let raw else { return RestoreResult(count: nil, message: reason) }
+        guard let envelope = BackupFormatPolicy.decode(raw) else {
+            return RestoreResult(count: nil, message: "Некорректный формат резервной копии.")
+        }
+        // Never replace current data if either safety copy fails.
+        guard let checkpoint = data(),
+              (try? BackupFormatPolicy.makeCheckpoint(checkpoint, in: checkpointFolder)) != nil,
+              (try? BackupFormatPolicy.makeCheckpoint(raw, in: checkpointFolder, preservingExternal: true)) != nil else {
+            return RestoreResult(count: nil, message: "Не удалось создать контрольную копию. Проверьте свободное место.")
+        }
+        // Block model flushes before updating any defaults. The source bytes
+        // have been archived and are acknowledged only if they still match.
+        lifecycle.markRestored()
         var n = 0
         for (k, v) in envelope.defaults where allowed(k) {
             UserDefaults.standard.set(v, forKey: k)
@@ -156,8 +208,14 @@ enum BackupManager {
         }
         ProfileLook.restoreFiles(envelope.files)
         UserDefaults.standard.synchronize()
-        frozen = true
-        return n
+        // The imported bytes were already archived. Mark only if the source
+        // still matches the contents read for this restore.
+        if let m = fileMTime(), let current = try? Data(contentsOf: autoURL),
+           current == raw, fileMTime() == m {
+            if let date = envelope.date { UserDefaults.standard.set(date, forKey: mineKey) }
+            UserDefaults.standard.set(m, forKey: mineMTimeKey)
+        }
+        return RestoreResult(count: n, message: summary(raw))
     }
 
     /// Что лежит в копии: для сообщения после восстановления.

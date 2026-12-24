@@ -23,15 +23,18 @@ struct RootView: View {
     @State private var showFound = false
     @State private var showDone = false
     @State private var foundText = ""
+    @State private var restoringBackup = false
 
-    @MainActor private func applyFound() {
-        let r = BackupManager.readAppFolderCopy()
-        if let d = r.0, BackupManager.restore(d) != nil {
-            BackupManager.acceptExternal()
+    @MainActor private func applyFound() async {
+        guard !restoringBackup else { return }
+        restoringBackup = true
+        defer { restoringBackup = false }
+        let result = await BackupManager.restoreAppFolderCopy()
+        if result.count != nil {
             Haptics.success()
             showDone = true
         } else {
-            AppRouter.shared.toast = "Копия не восстановлена. Проверьте формат и свободное место."
+            AppRouter.shared.toast = "Копия не восстановлена. " + result.message
         }
     }
 
@@ -44,7 +47,7 @@ struct RootView: View {
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
         }
         .onChange(of: scenePhase) { _, phase in
-            guard !MacLaunchSmoke.enabled, !BackupManager.didRestore else { return }
+            guard !MacLaunchSmoke.enabled, !BackupManager.didRestore, !BackupManager.isRestoring else { return }
             if phase != .active {
                 ProgressStore.shared.flush()
                 ReadPosStore.shared.flush()
@@ -54,39 +57,49 @@ struct RootView: View {
                 Task.detached(priority: .utility) { BackupManager.writeAutoIfDue() }
             }
             if phase == .active { Task { await FavUpdater.refreshIfDue() } }
-            if phase == .active, let d = BackupManager.externalCopyDate() {
-                foundText = ruDate(d)
-                showFound = true
-            }
         }
         .task {
             if MacLaunchSmoke.enabled {
                 await MacLaunchSmoke.probe(platform: platform, route: router.tab)
                 return
             }
-            // Копия при запуске пишется в фоне: сборка и запись всего хранилища не задерживают первый экран.
-            if let d = BackupManager.externalCopyDate() {
+            // Give the first window time to render, then inspect the backup once
+            // on a background worker; network refresh is independent of disk I/O.
+            Task { await FavUpdater.refreshIfDue() }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            if let d = await BackupManager.scanAtLaunch(), !Task.isCancelled {
                 foundText = ruDate(d)
                 showFound = true
-            } else {
-                Task.detached(priority: .utility) { BackupManager.writeAutoIfDue() }
             }
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
-            await FavUpdater.refreshIfDue()
         }
         .onReceive(FavMetaStore.shared.$items.debounce(for: .seconds(1), scheduler: RunLoop.main)) { _ in
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
         }
         .alert("Найдена копия в папке приложения", isPresented: $showFound) {
-            Button("Загрузить") { applyFound() }
-            Button("Не нужно", role: .cancel) { BackupManager.acceptExternal() }
+            Button("Загрузить") { Task { await applyFound() } }
+            Button("Оставить текущие данные", role: .cancel) { Task { await BackupManager.keepCurrentData() } }
         } message: {
             Text("Файл Yume-backup от \(foundText). Загрузить из него прогресс, избранное и настройки?")
+        }
+        .disabled(restoringBackup)
+        .overlay {
+            if restoringBackup {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Восстановление резервной копии…")
+                    Text("Создаём контрольную копию и применяем данные.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
         }
         .overlay {
             Color.clear.allowsHitTesting(false)
                 .alert("Готово", isPresented: $showDone) {
-                    Button("Закрыть приложение") { exit(0) }
+                    Button("Закрыть приложение") { NSApp.terminate(nil) }
                 } message: {
                     Text("Открой Yume заново, чтобы всё применилось.")
                 }

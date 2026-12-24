@@ -106,25 +106,42 @@ struct SettingsView: View {
     @State private var restored = false
     @State private var showRestartAlert = false
     @State private var backupInfo = ""
+    @State private var backupBusy = false
+    @State private var backupFileDate: Date?
     @State private var confirmSignOut = false
     @State private var confirmHistory = false
     @State private var confirmFavorites = false
     @AppStorage("backup.sent") private var backupSent: Double = 0
 
-    @MainActor private func finishRestore(_ d: Data?, _ reason: String) {
-        guard let d else {
-            backupInfo = "Файл не прочитался: \(reason)."
-            return
-        }
-        let sum = BackupManager.summary(d)
-        if let n = BackupManager.restore(d) {
-            BackupManager.acceptExternal()
-            backupInfo = "Восстановлено записей: \(n). \(sum)"
+    @MainActor private func finishRestore() async {
+        guard !backupBusy else { return }
+        backupBusy = true
+        backupInfo = "Восстанавливаем данные…"
+        defer { backupBusy = false }
+        let result = await BackupManager.restoreAppFolderCopy()
+        if let n = result.count {
+            backupInfo = "Восстановлено записей: \(n). \(result.message)"
             restored = true
             showRestartAlert = true
             Haptics.success()
         } else {
-            backupInfo = "Не удалось восстановить копию: проверьте формат и свободное место. Старые данные не заменяются без контрольной копии."
+            backupInfo = result.message + " Текущие данные не заменены."
+        }
+        backupFileDate = await BackupManager.lastAutoDate()
+    }
+
+    @MainActor private func prepareBackupShare() async {
+        guard !backupBusy else { return }
+        backupBusy = true
+        backupInfo = "Подготавливаем копию…"
+        defer { backupBusy = false }
+        if let u = await BackupManager.prepareShare() {
+            backupSent = Date().timeIntervalSince1970
+            backupFileDate = await BackupManager.lastAutoDate()
+            backupInfo = ""
+            shareItem = ShareItem(url: u)
+        } else {
+            backupInfo = "Не удалось подготовить файл."
         }
     }
 
@@ -547,7 +564,7 @@ struct SettingsView: View {
         let days = backupSent == 0 ? nil : Int((Date().timeIntervalSince1970 - backupSent) / 86400)
         if hasDataToLose, days == nil || days! >= 7 {
             Button {
-                if let u = BackupManager.shareURL() { backupSent = Date().timeIntervalSince1970; shareItem = ShareItem(url: u) }
+                Task { await prepareBackupShare() }
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "exclamationmark.icloud.fill").font(.title3).foregroundStyle(.orange)
@@ -575,7 +592,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 iconBadge("folder.fill")
                 rowText("Файл копии",
-                        "Документы · Yume-backup.plist" + (BackupManager.lastAuto.map { " · \(ruDate($0))" } ?? ""))
+                        "Документы · Yume-backup.plist" + (backupFileDate.map { " · \(ruDate($0))" } ?? ""))
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 9)
@@ -585,22 +602,25 @@ struct SettingsView: View {
             }
             rowDivider
             actionRow("square.and.arrow.up.fill", "Отправить копию", "в Finder, AirDrop, почту и т. п.") {
-                if let u = BackupManager.shareURL() { backupSent = Date().timeIntervalSince1970; shareItem = ShareItem(url: u) }
-                else { backupInfo = "Не удалось подготовить файл." }
+                Task { await prepareBackupShare() }
             }
             if restored {
                 rowDivider
                 actionRow("power", "Закрыть приложение", "чтобы применить копию") { NSApp.terminate(nil) }
+            }
+            if backupBusy {
+                ProgressView().controlSize(.small)
             }
             if !backupInfo.isEmpty {
                 rowDivider
                 textRow(backupInfo)
             }
         }
+        .disabled(backupBusy)
+        .task { backupFileDate = await BackupManager.lastAutoDate() }
         .confirmationDialog("Восстановить данные из копии?", isPresented: $confirmRestore, titleVisibility: .visible) {
             Button("Восстановить", role: .destructive) {
-                let r = BackupManager.readAppFolderCopy()
-                finishRestore(r.0, r.1)
+                Task { await finishRestore() }
             }
             Button("Отмена", role: .cancel) {}
         } message: {
