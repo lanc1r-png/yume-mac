@@ -583,12 +583,13 @@ struct ProfileBanner: View {
             }
         }
         .task(id: url) {
-            if let c = AnimatedLoader.cached(url, 2400) {
+            let referer = LibSite.current.referer
+            if let c = AnimatedLoader.cached(url, 2400, referer: referer) {
                 image = c
                 ratio?.wrappedValue = c.size.width / max(c.size.height, 1)
                 return
             }
-            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: LibSite.current.referer) {
+            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: referer), !Task.isCancelled {
                 withAnimation(.easeOut(duration: 0.25)) {
                     image = img
                     ratio?.wrappedValue = img.size.width / max(img.size.height, 1)
