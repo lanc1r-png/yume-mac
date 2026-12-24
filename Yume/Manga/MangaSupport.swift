@@ -499,18 +499,6 @@ struct BookPager: View {
     }
 }
 
-/// Свои настройки читалки для одного тайтла (как в Mihon). Пока «enabled» выключено, работают общие.
-struct MangaTitlePrefs: Codable, Equatable {
-    var enabled = false
-    var anim = "slide"
-    var autoBG = false
-    var autoNext = true
-    var speed = 60.0
-    var dim = 0.0
-    var warm = 0.0
-    var gray = false
-}
-
 struct GrayIf: ViewModifier {
     let on: Bool
     func body(content: Content) -> some View {
@@ -519,9 +507,11 @@ struct GrayIf: ViewModifier {
 }
 
 struct MangaReaderSettings: View {
-    @Binding var titleMode: String
-    @Binding var defaultMode: String
+    @Binding var mode: String
     @Binding var own: Bool
+    @Binding var spreadRTL: Bool
+    @Binding var spreadGap: Double
+    @Binding var spreadCover: Bool
     @Binding var anim: String
     @Binding var autoBG: Bool
     @Binding var autoNext: Bool
@@ -625,13 +615,23 @@ struct MangaReaderSettings: View {
         Binding(get: { b.wrappedValue ? "own" : "all" }, set: { b.wrappedValue = ($0 == "own") })
     }
 
-    /// Выбор режима: для этого тайтла пишет его режим, для всех — ещё и общий по умолчанию (отдельный блок больше не нужен).
-    private var modeBinding: Binding<String> {
-        Binding(get: { titleMode },
-                set: { v in
-                    titleMode = v
-                    if !own { defaultMode = v }
-                })
+    private var spreadPreview: some View {
+        HStack(spacing: CGFloat(spreadGap)) {
+            ForEach(spreadRTL ? [2, 1] : [1, 2], id: \.self) { number in
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.20))
+                    RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.12))
+                    Text("\(number)").font(.caption.monospacedDigit().weight(.semibold))
+                }
+                .padding(8)
+                .frame(width: 56, height: 84)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .accessibilityLabel(spreadRTL ? "Первая страница справа, вторая слева" : "Первая страница слева, вторая справа")
     }
 
     // MARK: экран
@@ -688,16 +688,35 @@ struct MangaReaderSettings: View {
 
                     header("rectangle.split.1x2", "Режим чтения", Theme.accent)
                     card {
-                        tiles([("auto", "Авто", "wand.and.stars"), ("pages", "Страницы", "book"), ("scroll", "Лента", "arrow.up.and.down.text.horizontal")], modeBinding)
+                        tiles([("auto", "Авто", "wand.and.stars"), ("pages", "Одна", "doc"), ("spread", "Две", "book.pages"), ("scroll", "Лента", "arrow.up.and.down.text.horizontal")], $mode)
                         Divider()
-                        note("«Страницы» для манги: листаешь свайпом. «Лента» для манхвы: прокручиваешь вниз. «Авто»: сейчас выбрано «\(detected)». Режим запоминается для тайтла\(own ? "." : ", а выбранный здесь станет режимом по умолчанию для остальных.")")
+                        note("«Одна» — одна страница, «Две» — книжный разворот, «Лента» — прокрутка манхвы. Авто: \(detected). Выбранный режим сохраняется \(own ? "для этого тайтла" : "для всех тайтлов без своих настроек").")
+                    }
+
+                    if mode == "spread" {
+                        header("book.pages", "Двухстраничный режим", Theme.accent)
+                        card {
+                            spreadPreview
+                            Picker("Направление чтения", selection: $spreadRTL) {
+                                Text("Справа налево").tag(true)
+                                Text("Слева направо").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.bottom, 12)
+                            Divider()
+                            slider("arrow.left.and.right", .indigo, "Зазор между страницами", $spreadGap, 0...24, "\(Int(spreadGap)) пт")
+                            Divider()
+                            toggle("doc", .teal, "Первая страница отдельно", $spreadCover)
+                            Divider()
+                            note("Широкие развороты и очень длинные страницы показываются отдельно. Стрелка вправо — следующий разворот, влево — предыдущий. Нажмите номер страниц в нижней панели, чтобы выбрать конкретную страницу для инструментов и комментариев.")
+                        }
                     }
 
                     header("hand.draw", "Листание", .orange)
                     card {
                         tiles([("slide", "Сдвиг", "arrow.left.and.right"), ("fade", "Плавно", "circle.lefthalf.filled"), ("book", "Как в книге", "book.pages")], $anim)
                         Divider()
-                        note("Работает в режиме «Страницы», в том числе по ширине окна. «Как в книге» — объёмный поворот страницы. При уменьшении движения анимации отключаются.")
+                        note("Работает для одной страницы и разворотов. «Как в книге» — объёмный поворот страницы. При уменьшении движения анимации отключаются.")
                     }
 
                     header("play.circle", "Автопрокрутка", .green)

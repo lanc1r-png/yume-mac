@@ -35,6 +35,34 @@ struct DesktopReaderPolicyTests {
         precondition(p.horizontalTurn(dx: -65, dy: 8, zoom: 1) == -1)
         precondition(p.horizontalTurn(dx: 65, dy: 60, zoom: 1) == nil)
         precondition(p.horizontalTurn(dx: 65, dy: 8, zoom: 2) == nil)
+        let ordinary = p.spreads(ratios: [1.5, 1.6, 1.5, 1.4, 1.5])
+        precondition(ordinary == [0...1, 2...3, 4...4])
+        precondition(p.visualPages(ordinary[0], rightToLeft: true) == [1, 0])
+        precondition(p.visualPages(ordinary[1], rightToLeft: false) == [2, 3])
+        precondition(p.spread(containing: 1, in: ordinary) == 0...1)
+        precondition(p.turnSpread(from: 1, delta: 1, plan: ordinary, count: 5) == 2)
+        precondition(p.turnSpread(from: 3, delta: -1, plan: ordinary, count: 5) == 0)
+        precondition(p.turnSpread(from: 4, delta: 1, plan: ordinary, count: 5) == 5)
+        precondition(p.turnSpread(from: 5, delta: -1, plan: ordinary, count: 5) == 4)
+        precondition(p.turnSpread(from: 0, delta: -1, plan: ordinary, count: 5) == 0)
+        precondition(p.spreads(ratios: [1.5, 0.65, 1.5, 1.5, 3.0, 0]) == [0...0, 1...1, 2...3, 4...4, 5...5])
+        precondition(p.spreads(ratios: [1.5, 1.5, 1.5, 1.5], firstPageAlone: true) == [0...0, 1...2, 3...3])
+        precondition(p.spreads(ratios: []).isEmpty)
+        precondition(p.spreads(ratios: [0]) == [0...0])
+        precondition(p.spread(containing: 5, in: ordinary) == nil)
+        precondition(p.spreadSlot(viewport: window, gap: 8) == CGSize(width: 596, height: 800))
+        // Old title preferences were serialized without the four RC2 fields.
+        let oldJSON = Data(#"{"enabled":true,"anim":"book","autoBG":true,"autoNext":false,"speed":120,"dim":0.2,"warm":0.1,"gray":false}"#.utf8)
+        let oldPrefs = try! JSONDecoder().decode(MangaTitlePrefs.self, from: oldJSON)
+        precondition(oldPrefs.enabled && oldPrefs.anim == "book" && oldPrefs.speed == 120)
+        precondition(oldPrefs.readingMode == nil && oldPrefs.spreadRTL == nil && oldPrefs.spreadGap == nil && oldPrefs.spreadCover == nil)
+        var newPrefs = oldPrefs
+        newPrefs.readingMode = "spread"
+        newPrefs.spreadRTL = false
+        newPrefs.spreadGap = 12
+        newPrefs.spreadCover = true
+        let restoredPrefs = try! JSONDecoder().decode(MangaTitlePrefs.self, from: JSONEncoder().encode(newPrefs))
+        precondition(restoredPrefs == newPrefs)
         print("Desktop reader policy tests passed")
     }
 }

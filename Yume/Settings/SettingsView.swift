@@ -62,6 +62,8 @@ struct SettingsView: View {
     @AppStorage("manga.mac.sharpen") private var sharpenScans = true
     @AppStorage("set.adult") private var showAdult = true
     @AppStorage("manga.mode.default") private var mangaMode = "auto"
+    @AppStorage("manga.spread.rtl") private var mangaSpreadRTL = true
+    @AppStorage("manga.spread.cover") private var mangaSpreadCover = false
     @AppStorage("manga.tapzones") private var tapZones = true
     @AppStorage("manga.anim") private var mangaAnim = "slide"
     @AppStorage("manga.autobg") private var mangaAutoBG = false
@@ -439,7 +441,11 @@ struct SettingsView: View {
     private var mangaBlock: some View {
         section("Чтение манги", tint: SettingsTint.reading,
                 footer: "Режим можно поменять для каждого тайтла прямо в читалке, он запомнится.") {
-            segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Страницы"), ("scroll", "Лента")])
+            segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Одна"), ("spread", "Две"), ("scroll", "Лента")])
+            rowDivider
+            toggleRow("book.pages", "Разворот справа налево", "первая страница справа, вторая слева", $mangaSpreadRTL)
+            rowDivider
+            toggleRow("doc", "Первая страница отдельно", "для двухстраничного режима", $mangaSpreadCover)
             rowDivider
             segRow("Листание", $mangaAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
             rowDivider

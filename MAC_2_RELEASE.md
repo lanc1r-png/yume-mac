@@ -19,6 +19,16 @@ Existing offline features remain legacy and must not be presented as the complet
 - Add pure performance-regression coverage to all previous suites.
 - CI builds Release, verifies bundle metadata, arm64 and ad-hoc signature, then checks three real RootView launch routes (anime settings, manga collections, ranobe statistics) and normal quit in a disposable runner account. Only after these steps succeed does it upload the app ZIP and SHA-256 with the exact commit/build information. Published main builds use commit-based prerelease tags and do not delete the previous release before creating a new one.
 
+## RC2 — two-page manga reader (user-requested stage 03 first)
+
+- Four reading modes: automatic, single page, two-page spread, vertical strip. Choose in reader settings, lower toolbar mode menu, or general manga settings.
+- Default spread order is right-to-left (pages 1 on the right, 2 on the left; then 3 on the right, 4 on the left). Direction changes presentation only; right arrow advances and left arrow goes back.
+- Configurable gutter and optional first page on its own. Known wide/very tall images take one slot; unknown dimensions use portrait fallback. Last unpaired page is centered.
+- Preserve real page IDs and positions, even when changing layout. Choose the active page through the lower range menu before using Reader Vision, comments or image export. Reader Vision continues working on one full-resolution page at a time.
+- Global reading settings and title overrides are independently scoped, with backward-compatible decoding of existing custom preferences. Older mirrored per-title mode values are only used by titles with their custom settings enabled.
+- New regression cases cover ordering, cover/odd pages, existing wide spreads, end card, and decoding old settings. Real two-page appearance, zooming, switching modes and restoring exact position require local Mac QA.
+- Other RC2 follow-ups (window/dialog chrome, manhwa loading, player, home/title layout, full settings redesign) remain open; this is not a verified final release.
+
 ## Install after the required CI checks succeed
 
 Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.

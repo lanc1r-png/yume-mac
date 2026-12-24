@@ -62,6 +62,9 @@ struct MangaReaderView: View {
     @AppStorage("manga.auto.speed") private var autoSpeed = 60.0
     @AppStorage("manga.auto.next") private var autoNext = true
     @AppStorage("manga.mode.default") private var defaultMode = "auto"
+    @AppStorage("manga.spread.rtl") private var spreadRTL = true
+    @AppStorage("manga.spread.gap") private var spreadGap = 8.0
+    @AppStorage("manga.spread.cover") private var spreadCover = false
     @AppStorage("manga.anim") private var anim = "slide"
     @AppStorage("manga.autobg") private var gAutoBG = false
     @AppStorage("manga.f.dim") private var gDim = 0.0
@@ -85,6 +88,42 @@ struct MangaReaderView: View {
 
     private var own: Bool { prefs.enabled }
     private var effAnim: String { own ? prefs.anim : anim }
+    // Old per-title mode keys remain readable for existing custom profiles.
+    private var effectiveMode: String {
+        own ? (prefs.readingMode ?? (titleMode == "auto" ? defaultMode : titleMode)) : defaultMode
+    }
+    private var readingModeBinding: Binding<String> {
+        Binding(get: { effectiveMode }, set: { value in
+            if own { prefs.readingMode = value }
+            else { defaultMode = value }
+        })
+    }
+    private var effectiveRTL: Bool { own ? (prefs.spreadRTL ?? spreadRTL) : spreadRTL }
+    private var effectiveGap: CGFloat { CGFloat(min(max(own ? (prefs.spreadGap ?? spreadGap) : spreadGap, 0), 24)) }
+    private var effectiveCover: Bool { own ? (prefs.spreadCover ?? spreadCover) : spreadCover }
+
+    private func spreadBinding<T>(_ path: WritableKeyPath<MangaTitlePrefs, T?>, _ global: Binding<T>) -> Binding<T> {
+        Binding(get: { own ? (prefs[keyPath: path] ?? global.wrappedValue) : global.wrappedValue },
+                set: { value in if own { prefs[keyPath: path] = value } else { global.wrappedValue = value } })
+    }
+
+    private var doublePage: Bool { effectiveMode == "spread" }
+    private var spreadPlan: [ClosedRange<Int>] {
+        DesktopReaderPolicy.spreads(ratios: pages.map(\.ratio), firstPageAlone: effectiveCover)
+    }
+    private var currentSpread: ClosedRange<Int>? {
+        DesktopReaderPolicy.spread(containing: current, in: spreadPlan)
+    }
+    private var widthFillActive: Bool { !doublePage && fillWidth }
+    private var pageCounter: String {
+        guard !pages.isEmpty else { return "…" }
+        if sliding { return "\(Int(sliderValue) + 1) / \(pages.count)" }
+        if !vertical && current == pages.count { return "Конец главы" }
+        if doublePage, let range = currentSpread, range.lowerBound != range.upperBound {
+            return "\(range.lowerBound + 1)–\(range.upperBound + 1) / \(pages.count)"
+        }
+        return "\(min(shown + 1, pages.count)) / \(pages.count)"
+    }
     private var effAutoBG: Bool { own ? prefs.autoBG : gAutoBG }
     private var effAutoNext: Bool { own ? prefs.autoNext : autoNext }
     private var effSpeed: Double { own ? prefs.speed : autoSpeed }
@@ -104,6 +143,8 @@ struct MangaReaderView: View {
                     if on && !prefs.enabled {
                         prefs.anim = anim; prefs.autoBG = gAutoBG; prefs.autoNext = autoNext
                         prefs.speed = autoSpeed; prefs.dim = gDim; prefs.warm = gWarm; prefs.gray = gGray
+                        prefs.readingMode = defaultMode
+                        prefs.spreadRTL = spreadRTL; prefs.spreadGap = spreadGap; prefs.spreadCover = spreadCover
                     }
                     prefs.enabled = on
                 })
@@ -125,15 +166,27 @@ struct MangaReaderView: View {
     private var prefsSuffix: String { "\(networkSite.key).\(novel.id)" }
     private var activeChapter: Bool { loadedChapterID == chapter?.id && !loading && !pages.isEmpty }
     private var renderedPages: [MangaPage] {
-        pages.map { $0.rendered(viewport: viewport, scale: displayScale, fit: !vertical && !fillWidth) }
+        let paired = doublePage ? Set(spreadPlan.filter { $0.lowerBound != $0.upperBound }.flatMap { Array($0) }) : Set<Int>()
+        return pages.map { p in
+            let size = paired.contains(p.id) ? DesktopReaderPolicy.spreadSlot(viewport: viewport, gap: effectiveGap) : viewport
+            return p.rendered(viewport: size, scale: displayScale, fit: !vertical && !widthFillActive)
+        }
     }
-    private var renderSignature: CGFloat {
-        guard pages.indices.contains(DesktopReaderPolicy.clamp(shown, count: pages.count)) else { return 0 }
-        return render(pages[DesktopReaderPolicy.clamp(shown, count: pages.count)]).pxWidth
+    private var visionRenderedPages: [MangaPage] {
+        pages.map { $0.rendered(viewport: viewport, scale: displayScale, fit: true) }
+    }
+    private var renderSignature: [CGFloat] {
+        if doublePage, let range = currentSpread {
+            return range.map { render(pages[$0]).pxWidth }
+        }
+        guard pages.indices.contains(shown) else { return [] }
+        return [render(pages[shown]).pxWidth]
     }
 
     private func render(_ p: MangaPage) -> MangaPage {
-        p.rendered(viewport: viewport, scale: displayScale, fit: !vertical && !fillWidth)
+        let paired = doublePage && (DesktopReaderPolicy.spread(containing: p.id, in: spreadPlan).map { $0.lowerBound != $0.upperBound } ?? false)
+        let size = paired ? DesktopReaderPolicy.spreadSlot(viewport: viewport, gap: effectiveGap) : viewport
+        return p.rendered(viewport: size, scale: displayScale, fit: !vertical && !widthFillActive)
     }
 
     private func persistPos() {
@@ -145,9 +198,9 @@ struct MangaReaderView: View {
     }
 
     private var vertical: Bool {
-        switch titleMode == "auto" ? defaultMode : titleMode {
+        switch effectiveMode {
         case "scroll": return true
-        case "pages": return false
+        case "pages", "spread": return false
         default: return autoVertical
         }
     }
@@ -179,8 +232,10 @@ struct MangaReaderView: View {
 
     private func turn(_ delta: Int) {
         guard activeChapter, !vertical else { return }
-        let n = current + delta
-        guard (0...pages.count).contains(n) else { return }
+        let n = doublePage
+            ? DesktopReaderPolicy.turnSpread(from: current, delta: delta, plan: spreadPlan, count: pages.count)
+            : current + delta
+        guard (0...pages.count).contains(n), n != current else { return }
         direction = delta > 0 ? 1 : -1
         withAnimation(reduceMotion ? nil : .easeInOut(duration: effAnim == "book" ? 0.32 : 0.22)) { current = n }
     }
@@ -255,7 +310,8 @@ struct MangaReaderView: View {
     private func preload(from start: Int) {
         preloadTask?.cancel()
         let list = renderedPages
-        let plan = DesktopReaderPolicy.prefetch(page: start, count: list.count, expensive: DownloadManager.shared.expensive)
+        let anchor = doublePage ? (DesktopReaderPolicy.spread(containing: start, in: spreadPlan)?.lowerBound ?? start) : start
+        let plan = DesktopReaderPolicy.prefetch(page: anchor, count: list.count, expensive: DownloadManager.shared.expensive)
         preloadTask = Task {
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
@@ -339,10 +395,57 @@ struct MangaReaderView: View {
         }
     }
 
+    /// Tap zones are evaluated across the entire spread, not twice on each page.
+    private func handleSpreadTap(page: Int, slot: Int, slots: Int, x: CGFloat) {
+        let whole = (CGFloat(slot) + x) / CGFloat(max(slots, 1))
+        if Settings.bool("manga.tapzones", true) && (whole < 0.3 || whole > 0.7) {
+            handleTap(whole)
+        } else {
+            current = page
+            withAnimation(.easeInOut(duration: 0.2)) { chromeHidden.toggle() }
+        }
+    }
+
+    private func spreadPage(_ id: Int, slot: Int, slots: Int) -> some View {
+        MangaPageView(page: render(pages[id]), autoBG: effAutoBG,
+                      onTap: { x in handleSpreadTap(page: id, slot: slot, slots: slots, x: x) },
+                      onTurn: turn)
+    }
+
+    private func spreadWidth(_ page: MangaPage, slot: CGSize) -> CGFloat {
+        let ratio = page.ratio > 0 && page.ratio.isFinite ? page.ratio : 1.5
+        return max(1, min(slot.width, slot.height / ratio))
+    }
+
+    private func spreadView(_ range: ClosedRange<Int>) -> some View {
+        let visual = DesktopReaderPolicy.visualPages(range, rightToLeft: effectiveRTL)
+        return GeometryReader { geo in
+            if visual.count == 1, let id = visual.first {
+                spreadPage(id, slot: 0, slots: 1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let slot = DesktopReaderPolicy.spreadSlot(viewport: geo.size, gap: effectiveGap)
+                HStack(spacing: effectiveGap) {
+                    ForEach(visual.indices, id: \.self) { position in
+                        let id = visual[position]
+                        spreadPage(id, slot: position, slots: visual.count)
+                            .frame(width: spreadWidth(pages[id], slot: slot), height: slot.height)
+                            .clipped()
+                            .id(id)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
     private var pagedView: some View {
         ZStack {
             Group {
-                if fillWidth {
+                if doublePage {
+                    if let range = currentSpread { spreadView(range) }
+                    else { endCard }
+                } else if widthFillActive {
                     fillView
                 } else if current < pages.count {
                     MangaPageView(page: render(pages[current]), autoBG: effAutoBG, onTap: handleTap, onTurn: turn)
@@ -350,7 +453,7 @@ struct MangaReaderView: View {
                     endCard
                 }
             }
-            .id(current)
+            .id(doublePage ? (currentSpread?.lowerBound ?? current) : current)
             .transition(pageTransition)
         }
         .clipped()
@@ -444,7 +547,7 @@ struct MangaReaderView: View {
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             .liquidGlass(Capsule())
             HStack(spacing: 0) {
-                if !vertical {
+                if !vertical && !doublePage {
                     Button { fillWidth.toggle() } label: {
                         Image(systemName: fillWidth ? "arrow.up.and.down.text.horizontal" : "arrow.up.left.and.down.right.magnifyingglass")
                             .frame(width: 42, height: 46)
@@ -504,6 +607,64 @@ struct MangaReaderView: View {
         }
     }
 
+    private var modeSymbol: String {
+        if doublePage { return "book.pages" }
+        return vertical ? "arrow.up.and.down.text.horizontal" : "doc"
+    }
+
+    private var quickReadingMode: some View {
+        Menu {
+            Toggle("Только этот тайтл", isOn: ownBinding)
+            Divider()
+            ForEach(["auto", "pages", "spread", "scroll"], id: \.self) { value in
+                Button {
+                    readingModeBinding.wrappedValue = value
+                } label: {
+                    let name = value == "auto" ? "Авто" : value == "pages" ? "Одна страница" : value == "spread" ? "Две страницы" : "Лента"
+                    if effectiveMode == value { Label(name, systemImage: "checkmark") }
+                    else { Text(name) }
+                }
+            }
+            if doublePage {
+                Divider()
+                Button {
+                    spreadBinding(\.spreadRTL, $spreadRTL).wrappedValue = !effectiveRTL
+                } label: {
+                    Label(effectiveRTL ? "Переключить слева направо" : "Переключить справа налево", systemImage: "arrow.left.arrow.right")
+                }
+            }
+            Divider()
+            Button("Настройки читалки…") { showSettings = true }
+        } label: {
+            Image(systemName: modeSymbol).frame(width: 40, height: 40)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("Режим чтения")
+        .accessibilityLabel("Режим чтения")
+    }
+
+    @ViewBuilder
+    private var pageCounterView: some View {
+        if doublePage, let range = currentSpread, range.lowerBound != range.upperBound {
+            Menu {
+                ForEach(Array(range), id: \.self) { page in
+                    Button { seek(page) } label: {
+                        if current == page { Label("Страница \(page + 1)", systemImage: "checkmark") }
+                        else { Text("Страница \(page + 1)") }
+                    }
+                }
+            } label: {
+                Text(pageCounter).font(.footnote.monospacedDigit())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Выбрать страницу для Reader Vision, комментариев и сохранения")
+        } else {
+            Text(pageCounter).font(.footnote.monospacedDigit())
+        }
+    }
+
     private var bottomBar: some View {
         VStack(spacing: 4) {
             if vertical {
@@ -543,11 +704,12 @@ struct MangaReaderView: View {
                     .disabled(index == 0)
                 if !vertical {
                     Button { turn(-1) } label: { Image(systemName: "chevron.left").frame(width: 36, height: 40) }
-                        .disabled(current == 0).help("Предыдущая страница (←)")
+                        .disabled((doublePage ? (currentSpread?.lowerBound ?? current) : current) == 0)
+                        .help(doublePage ? "Предыдущий разворот (←)" : "Предыдущая страница (←)")
                 }
                 Spacer()
-                Text(pages.isEmpty ? "…" : "\(sliding ? Int(sliderValue) + 1 : min(shown + 1, pages.count)) / \(pages.count)")
-                    .font(.footnote.monospacedDigit())
+                pageCounterView
+                quickReadingMode
                 Spacer()
                 Button { openComments() } label: {
                     Image(systemName: "bubble.left.and.bubble.right").frame(width: 40, height: 40)
@@ -557,7 +719,7 @@ struct MangaReaderView: View {
                 .disabled(!activeChapter)
                 if !vertical {
                     Button { turn(1) } label: { Image(systemName: "chevron.right").frame(width: 36, height: 40) }
-                        .disabled(current >= pages.count).help("Следующая страница (→)")
+                        .disabled(current >= pages.count).help(doublePage ? "Следующий разворот (→)" : "Следующая страница (→)")
                 }
                 Button { go(1) } label: { Image(systemName: "forward.end").frame(width: 48, height: 40) }
                     .disabled(index + 1 >= chapters.count)
@@ -623,7 +785,7 @@ struct MangaReaderView: View {
             if chromeHidden, showCounter, activeChapter {
                 VStack {
                     Spacer()
-                    Text("Страница \(min(shown + 1, pages.count))/\(pages.count)")
+                    Text(pageCounter)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
                         .padding(.horizontal, 12).padding(.vertical, 5)
@@ -648,12 +810,12 @@ struct MangaReaderView: View {
             ZStack {
                 KeyShortcut(.leftArrow) { turn(-1) }
                 KeyShortcut(.rightArrow) { turn(1) }
-                KeyShortcut(.space) { if fillWidth { fillStep(1, page: true) } else { turn(1) } }
-                KeyShortcut(.space, .shift) { if fillWidth { fillStep(-1, page: true) } else { turn(-1) } }
-                KeyShortcut(.downArrow) { if fillWidth { fillStep(1, page: false) } }
-                KeyShortcut(.upArrow) { if fillWidth { fillStep(-1, page: false) } }
-                KeyShortcut(.pageDown) { if fillWidth { fillStep(1, page: true) } else { turn(1) } }
-                KeyShortcut(.pageUp) { if fillWidth { fillStep(-1, page: true) } else { turn(-1) } }
+                KeyShortcut(.space) { if widthFillActive { fillStep(1, page: true) } else { turn(1) } }
+                KeyShortcut(.space, .shift) { if widthFillActive { fillStep(-1, page: true) } else { turn(-1) } }
+                KeyShortcut(.downArrow) { if widthFillActive { fillStep(1, page: false) } }
+                KeyShortcut(.upArrow) { if widthFillActive { fillStep(-1, page: false) } }
+                KeyShortcut(.pageDown) { if widthFillActive { fillStep(1, page: true) } else { turn(1) } }
+                KeyShortcut(.pageUp) { if widthFillActive { fillStep(-1, page: true) } else { turn(-1) } }
                 KeyShortcut(.home) { seek(0) }
                 KeyShortcut(.end) { seek(pages.count - 1) }
             }
@@ -716,6 +878,12 @@ struct MangaReaderView: View {
             }
             preload(from: shown)
         }
+        .onChange(of: doublePage) { _, _ in
+            if activeChapter && visionMode == nil { preload(from: shown) }
+        }
+        .onChange(of: effectiveCover) { _, _ in
+            if doublePage && activeChapter && visionMode == nil { preload(from: shown) }
+        }
         .onChange(of: effSpeed) { _, v in scroller.speed = CGFloat(v) }
         .onChange(of: prefs) { _, v in
             if let d = try? JSONEncoder().encode(v) { UserDefaults.standard.set(d, forKey: "manga.tprefs.\(prefsSuffix)") }
@@ -728,7 +896,10 @@ struct MangaReaderView: View {
     private var readerSheets: some View {
         readerLifecycle
         .macSheet(isPresented: $showSettings) {
-            MangaReaderSettings(titleMode: $titleMode, defaultMode: $defaultMode, own: ownBinding,
+            MangaReaderSettings(mode: readingModeBinding, own: ownBinding,
+                                spreadRTL: spreadBinding(\.spreadRTL, $spreadRTL),
+                                spreadGap: spreadBinding(\.spreadGap, $spreadGap),
+                                spreadCover: spreadBinding(\.spreadCover, $spreadCover),
                                 anim: bind(\.anim, $anim), autoBG: bind(\.autoBG, $gAutoBG),
                                 autoNext: bind(\.autoNext, $autoNext), speed: bind(\.speed, $autoSpeed),
                                 dim: bind(\.dim, $gDim), warm: bind(\.warm, $gWarm), gray: bind(\.gray, $gGray), showCounter: $showCounter,
@@ -781,8 +952,8 @@ struct MangaReaderView: View {
     @ViewBuilder
     private var visionOverlay: some View {
         if let mode = visionMode, activeChapter {
-            DesktopReaderVision(pages: renderedPages, start: visionPage, mode: mode,
-                                rtl: !autoVertical, exporting: exportBusy,
+            DesktopReaderVision(pages: visionRenderedPages, start: visionPage, mode: mode,
+                                rtl: doublePage ? effectiveRTL : !autoVertical, exporting: exportBusy,
                                 keyboardEnabled: !showSavePage && exportError == nil,
                                 onPage: visionMoved, onClose: closeVision, onExport: exportPage)
         }
