@@ -150,12 +150,16 @@ final class YumeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Если главный поток занят, процесс всё равно завершится.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { exit(0) }
+        // Do not overwrite restored defaults with model state from before the import.
+        if BackupManager.didRestore {
+            UserDefaults.standard.synchronize()
+            return .terminateNow
+        }
         NotificationCenter.default.post(name: .yumeWillQuit, object: nil)
         HostWindow.closeAll()
         MainActor.assumeIsolated {
             ProgressStore.shared.flush()
+            ReadPosStore.shared.flush()
             ActivityStore.shared.flush()
         }
         return .terminateNow

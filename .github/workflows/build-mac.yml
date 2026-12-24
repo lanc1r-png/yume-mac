@@ -1,21 +1,16 @@
-name: Build Mac app (unsigned)
+name: Build and verify Yume Mac 2.0
 on:
   push:
     branches-ignore:
       - ci-logs
   workflow_dispatch:
-    inputs:
-      launch_smoke:
-        description: "Run optional app launch smoke test"
-        type: boolean
-        default: false
 
 concurrency:
   group: mac-build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -23,7 +18,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Foundation regression tests
+      - name: Regression tests
         run: |
           set -o pipefail
           bash Tests/run-foundation-tests.sh 2>&1 | tee foundation-tests.log
@@ -39,6 +34,21 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
+      - name: Validate bundle and ad-hoc sign
+        run: bash ci/package-mac.sh --sign-only
+      - name: Required launch smoke (three platforms)
+        run: bash ci/smoke-launch.sh
+      - name: Package verified app and SHA-256
+        run: bash ci/package-mac.sh
+      - name: Upload installable release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yume-Mac-2.0-RC
+          path: |
+            Yume-Mac-2.0-RC.zip
+            Yume-Mac-2.0-RC.zip.sha256
+            release-build-info.txt
+          if-no-files-found: error
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -47,37 +57,31 @@ jobs:
           path: |
             foundation-tests.log
             build.log
+            launch-smoke.log
+            launch-*.log
           if-no-files-found: warn
-      - name: Ad-hoc sign and zip
-        run: |
-          set -euo pipefail
-          APP="build/Build/Products/Release/Yume.app"
-          test -d "$APP"
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict "$APP"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" Yume-mac-unsigned.zip
-      - uses: actions/upload-artifact@v4
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: Yume-mac-unsigned
-          path: Yume-mac-unsigned.zip
-          if-no-files-found: error
-      - name: Optional launch smoke test
-        if: github.event_name == 'workflow_dispatch' && inputs.launch_smoke
-        run: bash ci/smoke-launch.sh
-      - name: Upload launch smoke log
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.launch_smoke
-        uses: actions/upload-artifact@v4
-        with:
-          name: Yume-launch-smoke
-          path: launch-smoke.log
-          if-no-files-found: warn
-      - name: Publish release (main only)
-        if: github.ref == 'refs/heads/main'
+          name: Yume-Mac-2.0-RC
+      - name: Publish main build, without deleting previous release first
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete mac-latest --cleanup-tag --yes || true
-          gh release create mac-latest Yume-mac-unsigned.zip \
-            --title "Yume для Mac (последняя сборка)" \
-            --notes "Коммит ${GITHUB_SHA::7}. Сборка с ad-hoc подписью." \
-            --target "$GITHUB_SHA"
+          set -euo pipefail
+          tag="mac-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" Yume-Mac-2.0-RC.zip Yume-Mac-2.0-RC.zip.sha256 release-build-info.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" Yume-Mac-2.0-RC.zip Yume-Mac-2.0-RC.zip.sha256 release-build-info.txt \
+              --repo "$GITHUB_REPOSITORY" --title "Yume Mac 2.0 — ${GITHUB_SHA:0:7}" \
+              --notes "Ad-hoc signed release candidate. See build information and SHA-256." \
+              --target "$GITHUB_SHA" --prerelease
+          fi

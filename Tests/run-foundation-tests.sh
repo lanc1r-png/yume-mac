@@ -38,3 +38,5 @@ swiftc Yume/Core/DesktopNovelPolicy.swift Tests/DesktopNovelPolicyTests.swift -o
 "$temp/novel-tests"
 swiftc Yume/Core/AnimePlaybackPolicy.swift Tests/AnimePlaybackPolicyTests.swift -o "$temp/anime-policy-tests"
 "$temp/anime-policy-tests"
+swiftc Yume/Core/DesktopPerformancePolicy.swift Tests/DesktopPerformancePolicyTests.swift -o "$temp/performance-tests"
+"$temp/performance-tests"

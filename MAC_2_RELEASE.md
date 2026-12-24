@@ -1,0 +1,37 @@
+# Yume Mac 2.0 — Stage 12 / Release candidate
+
+This is the stabilization of stages 01–08, not a feature-complete 12-stage release.
+The old main branch, existing data paths and bundle ID are preserved. No iOS changes.
+
+## Deferred at the owner's request
+
+- **09** — redesigned download manager, persistent queue, granular delete, reliable offline reader and storage relocation to a user-selected volume (e.g. Lanc1r external SSD).
+- **10** — calendar, discovery/recommendation refinements and Mac widgets.
+- **11** — Yume Sync between iPhone and Mac; Supabase Free is the preferred design, not configured or implemented.
+
+Existing offline features remain legacy and must not be presented as the completed Stage 09.
+
+## Stabilization
+
+- Keep macOS 14+ and com.example.yume.mac. Build 2.0 (200) is marked release candidate, given deferred features and device-specific QA.
+- Bound shared decoded image cache to 256 MiB and animated cache to 64 MiB (NSCache targets, not a process RAM cap). Limit large screen-page and animated decode work; originals for save/export are untouched. Stop animated view timers when inactive and honor Reduce Motion. Scope image cache keys by provider referer. Shared image requests cancel when their last consumer disappears.
+- Flush dirty reading, watch and activity progress on normal close/background/quit. Remove forced process exit timer on ordinary quit. Flush current state before a backup checkpoint; avoid overwriting imported defaults with dirty pre-import state. Debounce automatic backup attempts.
+- Add pure performance-regression coverage to all previous suites.
+- CI builds Release, verifies bundle metadata, arm64 and ad-hoc signature, then checks three real RootView launch routes (anime settings, manga collections, ranobe statistics) and normal quit in a disposable runner account. Only after these steps succeed does it upload the app ZIP and SHA-256 with the exact commit/build information. Published main builds use commit-based prerelease tags and do not delete the previous release before creating a new one.
+
+## Install after the required CI checks succeed
+
+Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.
+
+## Manual acceptance on MacBook Air (not covered by the smoke test)
+
+- Startup from fresh install and upgrade without loss of library, login, bookmarks, downloads or position.
+- Sidebar, all platform switches, catalog filters, universal search, collections, profile, keyboard shortcuts, dark/light and Reduce Motion.
+- Manga vertical and horizontal modes; last position & chapter transitions; comments; magnifier/panel/bubble vision and image export; close/reopen.
+- Novel selection and highlights, page changes on resize, scroll/paged position, chapter switch and reopen.
+- Anime direct/web playback, quality switch, resume, network recovery, fullscreen, PiP/AirPlay eligibility and multiwindow close.
+- Existing downloaded chapters and backup restore from a copy of test data; never test destructive flows with sole copy of user data.
+- Real-world memory/CPU/energy profiling on user's Mac (no performance benchmark is claimed).
+- Gatekeeper, clean quit, no crash logs. Do not mark the RC production-validated until these checks pass.
+
+CI smoke tests do not exercise external services, streaming, real-user data migration or actual desktop interaction. This branch is a draft PR; main is not merged or published by this work.

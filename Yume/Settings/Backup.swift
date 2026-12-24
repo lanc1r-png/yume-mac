@@ -53,6 +53,20 @@ enum BackupManager {
     }   // дата последней копии, записанной самим приложением
     /// После восстановления в работающем приложении копии не пишутся, чтобы старые данные в памяти не затёрли файл.
     private static var frozen = false
+    private static var lastLifecycleAttempt: Date?
+    static var didRestore: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return frozen
+    }
+
+    /// Coalesce automatic lifecycle snapshots; explicit Share still forces a fresh copy.
+    static func writeAutoIfDue() {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date()
+        guard !frozen, DesktopPerformancePolicy.backupDue(last: lastLifecycleAttempt, now: now) else { return }
+        lastLifecycleAttempt = now
+        _ = writeAuto()
+    }
 
     private static func fileDate(_ d: Data) -> Date? {
         BackupFormatPolicy.decode(d)?.date
@@ -124,10 +138,13 @@ enum BackupManager {
     }
 
     /// Возвращает число восстановленных записей.
-    static func restore(_ data: Data) -> Int? {
+    @MainActor static func restore(_ data: Data) -> Int? {
         lock.lock(); defer { lock.unlock() }
-        guard !frozen, let envelope = BackupFormatPolicy.decode(data),
-              let checkpoint = self.data() else { return nil }
+        guard !frozen, let envelope = BackupFormatPolicy.decode(data) else { return nil }
+        ProgressStore.shared.flush()
+        ReadPosStore.shared.flush()
+        ActivityStore.shared.flush()
+        guard let checkpoint = self.data() else { return nil }
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Yume/Backups", isDirectory: true)
         // If the safety copy cannot be written (e.g. disk full), leave the current data intact.

@@ -89,7 +89,7 @@ struct SettingsView: View {
     @State private var confirmFavorites = false
     @AppStorage("backup.sent") private var backupSent: Double = 0
 
-    private func finishRestore(_ d: Data?, _ reason: String) {
+    @MainActor private func finishRestore(_ d: Data?, _ reason: String) {
         guard let d else {
             backupInfo = "Файл не прочитался: \(reason)."
             return

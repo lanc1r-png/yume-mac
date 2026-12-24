@@ -50,7 +50,7 @@ final class ProgressStore: ObservableObject {
 
     func clear() {
         objectWillChange.send()
-        items = [:]
+        items = [:]; dirty = false
         UserDefaults.standard.removeObject(forKey: key)
     }
 
@@ -90,10 +90,12 @@ final class ProgressStore: ObservableObject {
 
     /// Записывает накопленное на диск (вызывается при сворачивании и выходе из плеера).
     func flush() {
-        guard dirty else { return }
-        dirty = false
-        lastSave = Date()
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        guard dirty, !BackupManager.didRestore else { return }
+        if let d = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(d, forKey: key)
+            dirty = false
+            lastSave = Date()
+        }
     }
 }
 

@@ -18,16 +18,30 @@ import AppKit
 final class ImageCache {
     static let shared: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 600 * 1024 * 1024
-        c.countLimit = 1500
+        c.totalCostLimit = DesktopPerformancePolicy.decodedCacheBytes
+        c.countLimit = 800
         return c
     }()
 
-    static func key(_ url: URL, _ px: CGFloat) -> NSString { "\(url.absoluteString)#\(Int(px))" as NSString }
+    static func key(_ url: URL, _ px: CGFloat, referer: String? = nil) -> NSString {
+        let size = DesktopPerformancePolicy.pixelLimit(Double(px))
+        let scope = url.isFileURL ? "" : (referer ?? LibSite.current.referer)
+        return "\(url.absoluteString)#\(size)#\(scope)" as NSString
+    }
+
+    static func cost(_ img: UIImage) -> Int {
+        if let bitmap = img.representations.compactMap({ $0 as? NSBitmapImageRep }).first {
+            return DesktopPerformancePolicy.cacheCost(bytesPerRow: bitmap.bytesPerRow, height: bitmap.pixelsHigh)
+        }
+        let width = DesktopPerformancePolicy.pixelLimit(Double(img.size.width * img.scale), maximum: 16000)
+        let height = DesktopPerformancePolicy.pixelLimit(Double(img.size.height * img.scale), maximum: 16000)
+        return DesktopPerformancePolicy.cacheCost(bytesPerRow: width * 4, height: height)
+    }
 
     static func store(_ img: UIImage, _ key: NSString) {
-        let cost = Int(img.size.width * img.scale * img.size.height * img.scale * 4)
-        shared.setObject(img, forKey: key, cost: cost)
+        let bytes = cost(img)
+        guard bytes <= DesktopPerformancePolicy.decodedCacheBytes else { return }
+        shared.setObject(img, forKey: key, cost: bytes)
     }
 }
 
@@ -36,7 +50,12 @@ final class ImageCache {
 actor ImageLoader {
     static let shared = ImageLoader()
     private let session: URLSession
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
+    private struct Flight {
+        let id: UUID
+        let task: Task<UIImage?, Never>
+        var waiters: Set<UUID>
+    }
+    private var inflight: [String: Flight] = [:]
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -60,32 +79,60 @@ actor ImageLoader {
         ImageCache.shared.removeAllObjects()
         diskCache.removeAllCachedResponses()
         MangaImageStore.diskCache.removeAllCachedResponses()
+        AnimatedLoader.clear()
     }
 
     func image(_ url: URL, referer: String, maxPixel: CGFloat, background: Bool = false) async -> UIImage? {
-        let key = "\(url.absoluteString)#\(Int(maxPixel))#\(referer)#\(background)"
-        if let t = inflight[key] { return await t.value }
-        let session = self.session
-        let t = Task.detached(priority: background ? .utility : .userInitiated) { () -> UIImage? in
-            for attempt in 0..<3 {
-                if Task.isCancelled { return nil }
-                var req = URLRequest(url: url)
-                req.setValue(referer, forHTTPHeaderField: "Referer")
-                req.setValue("image/*", forHTTPHeaderField: "Accept")
-                if let (data, resp) = try? await RequestGate.engine.data(for: req, session: session,
-                    background: background, retries: 0, coalesce: true) {
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
-                    if (200..<300).contains(code), let img = ImageLoader.downsample(data, maxPixel: maxPixel) { return img }
-                    if (400..<500).contains(code) { return nil }   // картинки нет: повторять бессмысленно
+        guard !Task.isCancelled else { return nil }
+        let pixel = CGFloat(DesktopPerformancePolicy.pixelLimit(Double(maxPixel)))
+        let cacheKey = ImageCache.key(url, pixel, referer: referer)
+        if let existing = ImageCache.shared.object(forKey: cacheKey) { return existing }
+        let key = "\(cacheKey)#\(background)"
+        let waiter = UUID()
+        let flight: Flight
+        if var running = inflight[key] {
+            running.waiters.insert(waiter)
+            inflight[key] = running
+            flight = running
+        } else {
+            let session = self.session
+            let task = Task.detached(priority: background ? .utility : .userInitiated) { () -> UIImage? in
+                for attempt in 0..<3 {
+                    guard !Task.isCancelled else { return nil }
+                    var req = URLRequest(url: url)
+                    req.setValue(referer, forHTTPHeaderField: "Referer")
+                    req.setValue("image/*", forHTTPHeaderField: "Accept")
+                    if let (data, resp) = try? await RequestGate.engine.data(for: req, session: session,
+                        background: background, retries: 0, coalesce: true) {
+                        guard !Task.isCancelled else { return nil }
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+                        if (200..<300).contains(code), let img = ImageLoader.downsample(data, maxPixel: pixel) { return img }
+                        if (400..<500).contains(code) { return nil }
+                    }
+                    if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1))) }
                 }
-                try? await Task.sleep(nanoseconds: UInt64(500_000_000 * (attempt + 1)))
+                return nil
             }
-            return nil
+            flight = Flight(id: UUID(), task: task, waiters: [waiter])
+            inflight[key] = flight
         }
-        inflight[key] = t
-        let r = await t.value
-        inflight[key] = nil
-        return r
+        let result = await withTaskCancellationHandler(operation: { await flight.task.value },
+            onCancel: { Task { await self.release(key: key, flightID: flight.id, waiter: waiter, cancel: true) } })
+        release(key: key, flightID: flight.id, waiter: waiter, cancel: Task.isCancelled)
+        guard !Task.isCancelled else { return nil }
+        if let result { ImageCache.store(result, cacheKey) }
+        return result
+    }
+
+    private func release(key: String, flightID: UUID, waiter: UUID, cancel: Bool) {
+        guard var flight = inflight[key], flight.id == flightID else { return }
+        flight.waiters.remove(waiter)
+        if flight.waiters.isEmpty {
+            inflight[key] = nil
+            if cancel { flight.task.cancel() }
+        } else {
+            inflight[key] = flight
+        }
     }
 
     /// Для страниц манги: уменьшаем по ширине (не больше width пикселей), а длинным лентам разрешаем большую высоту.
@@ -116,30 +163,31 @@ actor ImageLoader {
             return downsample(data, maxPixel: 4096)
         }
         // Обычные страницы держим крупнее, чтобы при зуме не мылились; длинные ленты — как было.
-        let target = width
+        let target = CGFloat(DesktopPerformancePolicy.pixelLimit(Double(width)))
         // Маленький скан и обычная страница: увеличиваем с резкостью (не больше чем в 2,5 раза и до 8192 px по длинной стороне)
         let enabled = (UserDefaults.standard.object(forKey: "manga.mac.sharpen") as? Bool) ?? true
         if sharpen, enabled, pw < target * 0.9 {
             let factor = min(target / pw, 2.5)
             if factor > 1.15, max(pw, ph) * factor <= 8192,
+               Double(pw * ph * factor * factor) * 4 <= Double(DesktopPerformancePolicy.renderedPageBytes),
                let base = downsample(data, maxPixel: max(pw, ph)), let cg = base.cgImage,
                let up = lanczosUp(cg, factor: factor) {
                 return UIImage(cgImage: up)
             }
         }
-        let scale = min(1, target / pw)
-        let side = min(max(pw, ph) * scale, maxSide)
-        return downsample(data, maxPixel: max(side, 64))
+        let side = DesktopPerformancePolicy.pageSide(width: Double(pw), height: Double(ph),
+            targetWidth: Double(target), maxSide: Double(maxSide))
+        return downsample(data, maxPixel: CGFloat(side), maxAllowed: 16000)
     }
 
-    nonisolated static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
+    nonisolated static func downsample(_ data: Data, maxPixel: CGFloat, maxAllowed: Int = 8192) -> UIImage? {
         let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts) else { return nil }
         let opts = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+            kCGImageSourceThumbnailMaxPixelSize: DesktopPerformancePolicy.pixelLimit(Double(maxPixel), maximum: maxAllowed)
         ] as CFDictionary
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts) else { return nil }
         return UIImage(cgImage: cg)
@@ -159,7 +207,7 @@ extension ImageLoader {
                 await withTaskGroup(of: Void.self) { group in
                     for u in chunk {
                         group.addTask {
-                            let key = ImageCache.key(u, maxPixel)
+                            let key = ImageCache.key(u, maxPixel, referer: referer)
                             if ImageCache.shared.object(forKey: key) != nil { return }
                             if let img = await ImageLoader.shared.image(u, referer: referer, maxPixel: maxPixel, background: true) {
                                 ImageCache.store(img, key)
@@ -176,29 +224,41 @@ extension ImageLoader {
 enum AnimatedLoader {
     private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.totalCostLimit = 60_000_000
+        c.totalCostLimit = DesktopPerformancePolicy.animatedCacheBytes
+        c.countLimit = 16
         return c
     }()
 
-    static func cached(_ url: URL, _ px: CGFloat) -> UIImage? {
-        cache.object(forKey: "\(url.absoluteString)#\(Int(px))" as NSString)
+    static func clear() { cache.removeAllObjects() }
+
+    static func cached(_ url: URL, _ px: CGFloat, referer: String) -> UIImage? {
+        cache.object(forKey: ImageCache.key(url, px, referer: referer))
     }
 
     static func load(_ url: URL, maxPixel: CGFloat, referer: String) async -> UIImage? {
-        let key = "\(url.absoluteString)#\(Int(maxPixel))" as NSString
+        let key = ImageCache.key(url, maxPixel, referer: referer)
         if let c = cache.object(forKey: key) { return c }
-        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
             var req = URLRequest(url: url)
             req.setValue(referer, forHTTPHeaderField: "Referer")
             req.setValue("image/*", forHTTPHeaderField: "Accept")
             guard let (data, resp) = try? await RequestGate.engine.data(for: req, session: .shared, coalesce: true),
+                  !Task.isCancelled,
                   (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
             else { return nil }
             return AnimatedLoader.decode(data, maxPixel: maxPixel)
-        }.value
+        }
+        let img = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+        guard !Task.isCancelled else { return nil }
         if let img {
-            let frames = max(1, img.animationFrames?.count ?? 1)
-            cache.setObject(img, forKey: key, cost: Int(img.size.width * img.size.height * 4) * frames)
+            let frames = img.animationFrames ?? [img]
+            var bytes = 0
+            for frame in frames {
+                let (next, overflow) = bytes.addingReportingOverflow(ImageCache.cost(frame))
+                if overflow { bytes = Int.max; break }
+                bytes = next
+            }
+            if bytes <= DesktopPerformancePolicy.animatedCacheBytes { cache.setObject(img, forKey: key, cost: bytes) }
         }
         return img
     }
@@ -206,11 +266,13 @@ enum AnimatedLoader {
     nonisolated static func decode(_ data: Data, maxPixel: CGFloat) -> UIImage? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let n = CGImageSourceGetCount(src)
+        guard n > 0 else { return nil }
+        let plan = DesktopPerformancePolicy.animation(frameCount: n, requested: Double(maxPixel))
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+            kCGImageSourceThumbnailMaxPixelSize: plan.pixelLimit
         ]
         if n <= 1 {
             guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
@@ -224,23 +286,36 @@ enum AnimatedLoader {
                 if let d = props[name] as? [String: Any] {
                     let v = (d["UnclampedDelayTime"] as? Double) ?? (d["DelayTime"] as? Double) ?? 0
                     if v > 0 || d["DelayTime"] != nil || d["UnclampedDelayTime"] != nil {
-                        return v < 0.02 ? 0.1 : v
+                        return !v.isFinite || v < 0.02 ? 0.1 : min(v, 60)
                     }
                 }
             }
             return 0.1
         }
         // Слишком длинные анимации прореживаем, чтобы не съесть память.
-        let step = Int((Double(n) / 90).rounded(.up))
+        let step = plan.stride
         var frames: [UIImage] = []
+        var usedBytes = 0
         var total = 0.0
         var i = 0
-        while i < n {
+        while i < n && frames.count < plan.maxFrames {
+            guard !Task.isCancelled else { return nil }
             if let cg = CGImageSourceCreateThumbnailAtIndex(src, i, opts as CFDictionary) {
-                frames.append(UIImage(cgImage: cg))
+                let cost = DesktopPerformancePolicy.cacheCost(bytesPerRow: cg.bytesPerRow, height: cg.height)
+                if frames.isEmpty || cost <= DesktopPerformancePolicy.animatedDecodeBytes - usedBytes {
+                    frames.append(UIImage(cgImage: cg))
+                    usedBytes = min(DesktopPerformancePolicy.animatedDecodeBytes, usedBytes + min(cost, DesktopPerformancePolicy.animatedDecodeBytes))
+                }
             }
-            for j in i..<min(i + step, n) { total += delay(j) }
-            i += step
+            let count = min(step, n - i)
+            if usedBytes >= DesktopPerformancePolicy.animatedDecodeBytes { break }
+            if n <= 2048 {
+                for j in i..<(i + count) { total += delay(j) }
+            } else {
+                // Very large GIFs: use the sampled frame duration instead of parsing thousands of headers.
+                total += delay(i) * Double(count)
+            }
+            i += count
         }
         if frames.isEmpty { return nil }
         if frames.count == 1 { return frames[0] }
@@ -251,13 +326,15 @@ enum AnimatedLoader {
 struct AnimatedImageView: View {
     let image: UIImage
     var fit = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         if let frames = image.animationFrames, frames.count > 1, image.animationDuration > 0 {
             let total = image.animationDuration
-            TimelineView(.animation(minimumInterval: 0.08)) { ctx in
+            TimelineView(.animation(minimumInterval: 0.08, paused: reduceMotion || scenePhase != .active)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: total)
-                let i = min(Int(t / total * Double(frames.count)), frames.count - 1)
+                let i = reduceMotion ? 0 : min(Int(t / total * Double(frames.count)), frames.count - 1)
                 Image(nsImage: frames[i]).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
             }
         } else {
@@ -273,6 +350,8 @@ struct AnimatedRemoteImage: View {
     /// Показать целиком (без обрезки), для просмотра на весь экран
     var fit = false
     @State private var image: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("set.platform") private var platform = "anime"
 
     var body: some View {
         Rectangle().fill(fit ? AnyShapeStyle(Color.clear) : AnyShapeStyle(.quaternary))
@@ -280,12 +359,13 @@ struct AnimatedRemoteImage: View {
                 if let image { AnimatedImageView(image: image, fit: fit).transition(.opacity) }
             }
             .clipped()
-            .task(id: url) {
-                guard let url else { return }
-                if let c = AnimatedLoader.cached(url, maxPixel) { image = c; return }
+            .task(id: "\(url?.absoluteString ?? "")|\(maxPixel)|\(platform)") {
                 image = nil
-                if let img = await AnimatedLoader.load(url, maxPixel: maxPixel, referer: LibSite.current.referer) {
-                    withAnimation(.easeOut(duration: 0.25)) { image = img }
+                guard let url else { return }
+                let referer = LibSite.current.referer
+                if let c = AnimatedLoader.cached(url, maxPixel, referer: referer) { image = c; return }
+                if let img = await AnimatedLoader.load(url, maxPixel: maxPixel, referer: referer), !Task.isCancelled {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { image = img }
                 }
             }
     }
@@ -298,6 +378,7 @@ struct RemoteImage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: UIImage?
     @State private var failed = false
+    @AppStorage("set.platform") private var platform = "anime"
 
     var body: some View {
         Rectangle().fill(.quaternary)
@@ -310,25 +391,28 @@ struct RemoteImage: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .task(id: "\(url?.absoluteString ?? "")|\(referer ?? "")|\(maxPixel)") { await load() }
+            .task(id: "\(url?.absoluteString ?? "")|\(referer ?? platform)|\(maxPixel)") { await load() }
     }
 
     private func load() async {
-        guard let url else { image = nil; failed = true; return }
+        image = nil; failed = false
+        guard let url else { failed = true; return }
         if url.isFileURL {
             // Скачанная обложка: читаем и уменьшаем в фоне, а не целиком на главном потоке.
             let key = ImageCache.key(url, maxPixel)
             if let cached = ImageCache.shared.object(forKey: key) { image = cached; return }
             let px = maxPixel
-            let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                guard let d = try? Data(contentsOf: url) else { return nil }
+            let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled, let d = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
                 return ImageLoader.downsample(d, maxPixel: px)
-            }.value
+            }
+            let img = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled else { return }
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
         let source = referer ?? LibSite.current.referer
-        let key = referer == nil ? ImageCache.key(url, maxPixel) : "\(url.absoluteString)#\(Int(maxPixel))#\(source)" as NSString
+        let key = ImageCache.key(url, maxPixel, referer: source)
         if let cached = ImageCache.shared.object(forKey: key) { image = cached; failed = false; return }
         image = nil
         failed = false
