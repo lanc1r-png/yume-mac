@@ -275,7 +275,7 @@ struct SiteLogView: View {
         }
         .navigationTitle("Сайт")
         .navigationBarTitleDisplayMode(.inline)
-        .macSheet(isPresented: $showLog) {
+        .macSheet(isPresented: $showLog, size: .wide, showsClose: false) {
             NavigationStack {
                 ScrollView {
                     Text(log.lines.isEmpty ? "Пока пусто. Открой на сайте главу или серию, отметь прочитанное и вернись сюда." : log.lines.joined(separator: "\n"))
@@ -284,15 +284,13 @@ struct SiteLogView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                 }
-                .navigationTitle("Журнал")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { showLog = false } }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HStack {
-                            Button("Очистить") { log.clear() }
-                            Button("Копировать") { UIPasteboard.general.string = log.lines.joined(separator: "\n") }
-                        }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    MacDialogFooter {
+                        Text("Журнал запросов").font(.headline)
+                        Spacer()
+                        Button("Очистить") { log.clear() }
+                        Button("Копировать") { UIPasteboard.general.string = log.lines.joined(separator: "\n") }
+                        Button("Закрыть") { showLog = false }.macDialogCancel { showLog = false }
                     }
                 }
             }
@@ -369,7 +367,7 @@ struct AnySiteLogView: View {
             }
         }
         .onChange(of: box.url) { _, u in if !editing, !u.isEmpty { address = u; lastURL = u } }
-        .macSheet(isPresented: $showLog) {
+        .macSheet(isPresented: $showLog, size: .wide, showsClose: false) {
             NavigationStack {
                 ScrollView {
                     Text(log.lines.isEmpty
@@ -380,15 +378,13 @@ struct AnySiteLogView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
                 }
-                .navigationTitle("Журнал")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { showLog = false } }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HStack {
-                            Button("Очистить") { log.clear() }
-                            Button("Копировать") { UIPasteboard.general.string = log.lines.joined(separator: "\n") }
-                        }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    MacDialogFooter {
+                        Text("Журнал запросов").font(.headline)
+                        Spacer()
+                        Button("Очистить") { log.clear() }
+                        Button("Копировать") { UIPasteboard.general.string = log.lines.joined(separator: "\n") }
+                        Button("Закрыть") { showLog = false }.macDialogCancel { showLog = false }
                     }
                 }
             }

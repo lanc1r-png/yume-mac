@@ -416,38 +416,52 @@ struct ComposeSheet: View {
     @State private var error: String?
     @State private var sending = false
 
+    @FocusState private var editorFocused: Bool
+
+    private var draft: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            MacDialogHeader(title: title)
             VStack(alignment: .leading, spacing: 10) {
                 TextEditor(text: $text)
+                    .focused($editorFocused)
                     .scrollContentBackground(.hidden)
                     .padding(10)
-                    .frame(minHeight: 180)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityLabel("Текст комментария")
+                    .disabled(sending)
                 if let e = error {
                     Text(e).font(.footnote).foregroundStyle(.orange)
+                        .lineLimit(4)
                 }
-                Spacer()
             }
             .padding(14)
-            .background(AppBackground())
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Отмена") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(sending ? "…" : "Отправить") {
-                        Task {
-                            sending = true
-                            error = await send(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                            sending = false
-                            if error == nil { onSent(); dismiss() }
-                        }
+            MacDialogFooter {
+                if sending { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Отмена") { dismiss() }
+                    .macDialogCancel(enabled: !sending) { dismiss() }
+                    .disabled(sending)
+                Button(sending ? "Отправляю…" : "Отправить") {
+                    let message = draft
+                    guard !message.isEmpty, !sending else { return }
+                    sending = true
+                    Task {
+                        error = await send(message)
+                        sending = false
+                        if error == nil { onSent(); dismiss() }
                     }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
                 }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(draft.isEmpty || sending)
             }
         }
+        .background(AppBackground())
+        .interactiveDismissDisabled(sending)
+        .onAppear { editorFocused = true }
     }
 }
 
@@ -500,12 +514,12 @@ struct CommentsList: View {
 extension View {
     func commentSheets(_ vm: CommentsViewModel, showCompose: Binding<Bool>) -> some View {
         self
-            .macSheet(isPresented: showCompose) {
+            .macSheet(isPresented: showCompose, size: .editor, showsClose: false) {
                 ComposeSheet(title: "Новый комментарий",
                              send: { await vm.send($0, parent: nil) },
                              onSent: { Task { await vm.reload() } })
             }
-            .macSheet(item: Binding(get: { vm.replyTarget }, set: { vm.replyTarget = $0 })) { target in
+            .macSheet(item: Binding(get: { vm.replyTarget }, set: { vm.replyTarget = $0 }), size: .editor, showsClose: false) { target in
                 ComposeSheet(title: "Ответ для \(target.username)",
                              send: { await vm.send($0, parent: target.id) },
                              onSent: { Task { await vm.reload() } })
@@ -553,24 +567,23 @@ struct CommentsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text("Комментарии").font(.headline)
+                Spacer()
+                CommentSortMenu(vm: vm)
+                Button { showCompose = true } label: { Label("Написать", systemImage: "square.and.pencil") }
+                Button("Закрыть") { dismiss() }.macDialogCancel { dismiss() }
+            }
+            .padding(14)
+            .background(.regularMaterial)
+            Divider()
             ScrollView {
                 CommentsList(vm: vm).padding(14)
             }
-            .background(AppBackground())
-            .navigationTitle("Комментарии")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        CommentSortMenu(vm: vm)
-                        Button { showCompose = true } label: { Image(systemName: "square.and.pencil") }
-                    }
-                }
-            }
-            .commentSheets(vm, showCompose: $showCompose)
-            .task { await vm.loadMore() }
         }
+        .background(AppBackground())
+        .commentSheets(vm, showCompose: $showCompose)
+        .task { await vm.loadMore() }
     }
 }

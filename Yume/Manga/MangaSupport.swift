@@ -22,8 +22,10 @@ struct MangaPageView: View {
     let onTap: (CGFloat) -> Void
     var onSwipeUp: (() -> Void)? = nil
     var onTurn: ((Int) -> Void)? = nil
+    var onUnavailableTap: (() -> Void)? = nil
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var slow = false
     @State private var note = ""
     @State private var attempt = 0
     @State private var scale: CGFloat = 1
@@ -89,29 +91,11 @@ struct MangaPageView: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { onTap(0.5) }
-        } else if failed {
-            Button { failed = false; attempt += 1 } label: {
-                VStack(spacing: 8) {
-                    Image(systemName: "arrow.clockwise").font(.title3)
-                    Text("Страница \(page.id + 1) не загрузилась. Нажми, чтобы повторить.")
-                        .font(.footnote).multilineTextAlignment(.center)
-                    if !note.isEmpty {
-                        Text(note).font(.caption2).opacity(0.6).multilineTextAlignment(.center)
-                    }
-                }
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(20)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 160)
-                .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
-            }
         } else {
-            ZStack {
-                Color.white.opacity(0.04)
-                ProgressView().tint(.white)
-            }
-            .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
-            .frame(maxWidth: .infinity)
+            unavailablePage
+                .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 180)
         }
     }
 
@@ -127,28 +111,61 @@ struct MangaPageView: View {
                 ZoomableImageView(image: image, dim: dim, onTap: onTap, onSwipeUp: onSwipeUp, onTurn: onTurn)
                     .frame(width: size.width, height: size.height)
             }
-        } else if failed {
-            Button { failed = false; attempt += 1 } label: {
-                VStack(spacing: 10) {
-                    Image(systemName: "arrow.clockwise").font(.title2)
-                    Text("Страница \(page.id + 1) не загрузилась. Нажми, чтобы повторить.")
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
+        } else {
+            unavailablePage.frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func revealControls() {
+        if let onUnavailableTap { onUnavailableTap() }
+        else { onTap(0.5) }
+    }
+
+    private var unavailablePage: some View {
+        ZStack {
+            Color.white.opacity(0.04)
+                .contentShape(Rectangle())
+                .onTapGesture { revealControls() }
+            VStack(spacing: 10) {
+                if failed {
+                    Image(systemName: "exclamationmark.circle").font(.title2)
+                    Text("Страница \(page.id + 1) не загрузилась")
+                        .font(.subheadline.weight(.medium))
                     if !note.isEmpty {
-                        Text(note).font(.caption2).opacity(0.6).multilineTextAlignment(.center)
+                        Text(note).font(.caption2).foregroundStyle(.white.opacity(0.7))
+                            .multilineTextAlignment(.center).lineLimit(3)
+                    }
+                } else {
+                    ProgressView().tint(.white)
+                    Text(slow ? "Загрузка затянулась" : "Загрузка страницы \(page.id + 1)…").font(.footnote)
+                }
+                Button("Показать меню") { revealControls() }
+                if failed || slow {
+                    Button("Повторить") {
+                        revealControls()
+                        failed = false
+                        slow = false
+                        attempt += 1
                     }
                 }
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(24)
-                .frame(width: size.width, height: size.height)
             }
-        } else {
-            ProgressView().tint(.white).frame(width: size.width, height: size.height)
+            .foregroundStyle(.white)
+            .buttonStyle(.bordered)
+            .tint(.white)
+            .multilineTextAlignment(.center)
+            .padding(12)
+        }
+        .task(id: "\(page.cacheKey)-\(attempt)") {
+            guard !failed else { return }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, image == nil, !failed else { return }
+            slow = true
         }
     }
 
     private func load() async {
         failed = false
+        slow = false
         if let img = await MangaImageStore.shared.image(for: page) {
             guard !Task.isCancelled else { return }
             // Do not animate the size of long strip placeholders during restoration.
@@ -430,6 +447,18 @@ struct ChapterCommentsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("Глава \(chapter.number)").font(.headline)
+                    Spacer()
+                    CommentSortMenu(vm: vm)
+                    Button { syncPostPage(); showCompose = true } label: {
+                        Label("Написать", systemImage: "square.and.pencil")
+                    }
+                    Button("Закрыть") { dismiss() }.macDialogCancel { dismiss() }
+                }
+                .padding(14)
+                .background(.regularMaterial)
+                Divider()
                 pageBar
                 ScrollView {
                     VStack(spacing: 10) {
@@ -455,17 +484,6 @@ struct ChapterCommentsView: View {
                 }
             }
             .background(AppBackground())
-            .navigationTitle("Глава \(chapter.number)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        CommentSortMenu(vm: vm)
-                        Button { syncPostPage(); showCompose = true } label: { Image(systemName: "square.and.pencil") }
-                    }
-                }
-            }
             .commentSheets(vm, showCompose: $showCompose)
             .task {
                 syncPostPage()
@@ -499,18 +517,6 @@ struct BookPager: View {
     }
 }
 
-/// Свои настройки читалки для одного тайтла (как в Mihon). Пока «enabled» выключено, работают общие.
-struct MangaTitlePrefs: Codable, Equatable {
-    var enabled = false
-    var anim = "slide"
-    var autoBG = false
-    var autoNext = true
-    var speed = 60.0
-    var dim = 0.0
-    var warm = 0.0
-    var gray = false
-}
-
 struct GrayIf: ViewModifier {
     let on: Bool
     func body(content: Content) -> some View {
@@ -518,10 +524,32 @@ struct GrayIf: ViewModifier {
     }
 }
 
+/// Neutral paper-edge gradient limited to the empty space between two pages.
+struct MangaSpreadGutter: View {
+    let binding: Bool
+    var body: some View {
+        if binding {
+            LinearGradient(stops: [
+                .init(color: Color(white: 0.49), location: 0),
+                .init(color: Color(white: 0.25), location: 0.17),
+                .init(color: Color(white: 0.075), location: 0.45),
+                .init(color: Color(white: 0.065), location: 0.55),
+                .init(color: Color(white: 0.25), location: 0.83),
+                .init(color: Color(white: 0.49), location: 1)
+            ], startPoint: .leading, endPoint: .trailing)
+        } else {
+            Color.clear
+        }
+    }
+}
+
 struct MangaReaderSettings: View {
-    @Binding var titleMode: String
-    @Binding var defaultMode: String
+    @Binding var mode: String
     @Binding var own: Bool
+    @Binding var spreadRTL: Bool
+    @Binding var spreadGap: Double
+    @Binding var bookBinding: Bool
+    @Binding var spreadCover: Bool
     @Binding var anim: String
     @Binding var autoBG: Bool
     @Binding var autoNext: Bool
@@ -625,13 +653,27 @@ struct MangaReaderSettings: View {
         Binding(get: { b.wrappedValue ? "own" : "all" }, set: { b.wrappedValue = ($0 == "own") })
     }
 
-    /// Выбор режима: для этого тайтла пишет его режим, для всех — ещё и общий по умолчанию (отдельный блок больше не нужен).
-    private var modeBinding: Binding<String> {
-        Binding(get: { titleMode },
-                set: { v in
-                    titleMode = v
-                    if !own { defaultMode = v }
-                })
+    private var spreadPreview: some View {
+        HStack(spacing: 0) {
+            ForEach(spreadRTL ? [2, 1] : [1, 2], id: \.self) { number in
+                VStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.20))
+                    RoundedRectangle(cornerRadius: 3).fill(Color.primary.opacity(0.12))
+                    Text("\(number)").font(.caption.monospacedDigit().weight(.semibold))
+                }
+                .padding(8)
+                .frame(width: 56, height: 84)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1))
+                if number == (spreadRTL ? 2 : 1) {
+                    MangaSpreadGutter(binding: bookBinding)
+                        .frame(width: DesktopReaderPolicy.spreadGutterWidth(gap: spreadGap, binding: bookBinding), height: 84)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .accessibilityLabel(spreadRTL ? "Первая страница справа, вторая слева" : "Первая страница слева, вторая справа")
     }
 
     // MARK: экран
@@ -647,7 +689,7 @@ struct MangaReaderSettings: View {
                             .frame(width: 46, height: 46)
                             .glassShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).macDialogCancel { dismiss() }.accessibilityLabel("Закрыть")
                     Spacer()
                 }
             }
@@ -688,16 +730,40 @@ struct MangaReaderSettings: View {
 
                     header("rectangle.split.1x2", "Режим чтения", Theme.accent)
                     card {
-                        tiles([("auto", "Авто", "wand.and.stars"), ("pages", "Страницы", "book"), ("scroll", "Лента", "arrow.up.and.down.text.horizontal")], modeBinding)
+                        tiles([("auto", "Авто", "wand.and.stars"), ("pages", "Одна", "doc"), ("spread", "Две", "book.pages"), ("scroll", "Лента", "arrow.up.and.down.text.horizontal")], $mode)
                         Divider()
-                        note("«Страницы» для манги: листаешь свайпом. «Лента» для манхвы: прокручиваешь вниз. «Авто»: сейчас выбрано «\(detected)». Режим запоминается для тайтла\(own ? "." : ", а выбранный здесь станет режимом по умолчанию для остальных.")")
+                        note("«Одна» — одна страница, «Две» — книжный разворот, «Лента» — прокрутка манхвы. Авто: \(detected). Выбранный режим сохраняется \(own ? "для этого тайтла" : "для всех тайтлов без своих настроек").")
+                    }
+
+                    if mode == "spread" {
+                        header("book.pages", "Двухстраничный режим", Theme.accent)
+                        card {
+                            spreadPreview
+                            Picker("Направление чтения", selection: $spreadRTL) {
+                                Text("Справа налево").tag(true)
+                                Text("Слева направо").tag(false)
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.bottom, 12)
+                            Divider()
+                            slider("arrow.left.and.right", .indigo, "Зазор между страницами", $spreadGap, 0...24, "\(Int(spreadGap)) пт")
+                            Divider()
+                            toggle("book.pages", .purple, "Книжный переплёт", $bookBinding)
+                            if bookBinding {
+                                note("Мягкая тень только в зазоре, без изменения рисунка. Минимальный зазор — 6 пт даже при выборе 0.")
+                            }
+                            Divider()
+                            toggle("doc", .teal, "Первая страница отдельно", $spreadCover)
+                            Divider()
+                            note("Широкие развороты и очень длинные страницы показываются отдельно. Стрелка вправо — следующий разворот, влево — предыдущий. Нажмите номер страниц в нижней панели, чтобы выбрать конкретную страницу для инструментов и комментариев.")
+                        }
                     }
 
                     header("hand.draw", "Листание", .orange)
                     card {
                         tiles([("slide", "Сдвиг", "arrow.left.and.right"), ("fade", "Плавно", "circle.lefthalf.filled"), ("book", "Как в книге", "book.pages")], $anim)
                         Divider()
-                        note("Работает в режиме «Страницы», в том числе по ширине окна. «Как в книге» — объёмный поворот страницы. При уменьшении движения анимации отключаются.")
+                        note("Работает для одной страницы и разворотов. «Как в книге» — объёмный поворот страницы. При уменьшении движения анимации отключаются.")
                     }
 
                     header("play.circle", "Автопрокрутка", .green)
@@ -827,7 +893,7 @@ struct MangaChapterPicker: View {
                         Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.primary).frame(width: 46, height: 46).glassShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).macDialogCancel { dismiss() }.accessibilityLabel("Закрыть")
                 }
             }
             .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 10)

@@ -301,7 +301,8 @@ struct MediaCropEditor: View {
     @State private var start: ProfileMedia?
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            MacDialogHeader(title: title)
             VStack(spacing: 18) {
                 Spacer(minLength: 0)
                 GeometryReader { g in
@@ -338,26 +339,23 @@ struct MediaCropEditor: View {
                 }
                 .aspectRatio(aspect, contentMode: .fit)
                 .padding(.horizontal, rounded ? 60 : 16)
-                Text("Двигай и увеличивай двумя пальцами")
+                Text("Перетаскивай изображение и увеличивай жестом на трекпаде")
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
-            .background(Color.black.ignoresSafeArea())
-            .preferredColorScheme(.dark)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Отмена") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Готово") { onSave(media); dismiss() }.fontWeight(.semibold)
+            .background(Color.black)
+            MacDialogFooter {
+                Button("Сбросить") {
+                    withAnimation(.easeOut(duration: 0.2)) { media.scale = 1; media.x = 0; media.y = 0 }
                 }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Сбросить") {
-                        withAnimation(.easeOut(duration: 0.2)) { media.scale = 1; media.x = 0; media.y = 0 }
-                    }
-                }
+                Spacer()
+                Button("Отмена") { dismiss() }.macDialogCancel { dismiss() }
+                Button("Готово") { onSave(media); dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -445,7 +443,8 @@ struct ProfileAppearanceView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                preview
+                preview.frame(maxWidth: 420)
+                    .frame(maxWidth: .infinity)
 
                 if let busy {
                     HStack(spacing: 10) { ProgressView(); Text(busy).font(.subheadline) }
@@ -503,7 +502,7 @@ struct ProfileAppearanceView: View {
             Task { await importItem(item, header: false) }
         }
         .macSheet(item: Binding(get: { editHeader.map { CropTarget(media: $0, header: true) } ?? editAvatar.map { CropTarget(media: $0, header: false) } },
-                             set: { if $0 == nil { editHeader = nil; editAvatar = nil } })) { t in
+                             set: { if $0 == nil { editHeader = nil; editAvatar = nil } }), showsClose: false) { t in
             MediaCropEditor(title: t.header ? "Кадр шапки" : "Кадр аватарки",
                             aspect: t.header ? 4 / 3 : 1, rounded: !t.header, media: t.media) { m in
                 if t.header { look.updateCrop(header: m) } else { look.updateCrop(avatar: m) }
@@ -583,12 +582,13 @@ struct ProfileBanner: View {
             }
         }
         .task(id: url) {
-            if let c = AnimatedLoader.cached(url, 2400) {
+            let referer = LibSite.current.referer
+            if let c = AnimatedLoader.cached(url, 2400, referer: referer) {
                 image = c
                 ratio?.wrappedValue = c.size.width / max(c.size.height, 1)
                 return
             }
-            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: LibSite.current.referer) {
+            if let img = await AnimatedLoader.load(url, maxPixel: 2400, referer: referer), !Task.isCancelled {
                 withAnimation(.easeOut(duration: 0.25)) {
                     image = img
                     ratio?.wrappedValue = img.size.width / max(img.size.height, 1)
@@ -697,7 +697,6 @@ struct FolderStyleSheet: View {
             }
             .navigationTitle(folder.name)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Готово") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
     }

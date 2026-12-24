@@ -546,7 +546,6 @@ struct FriendsView: View {
 
     private var addSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Добавить друга").font(.headline)
             Text("Вставь ссылку на профиль или номер пользователя. Профиль откроется, и его можно добавить в свой список.")
                 .font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 10) {
@@ -654,8 +653,8 @@ struct FriendsView: View {
                 }
             }
         }
-        .macSheet(isPresented: $showAdd) { addSheet }
-        .fullScreenCover(isPresented: $showSync, onDismiss: {
+        .macSheet(isPresented: $showAdd, title: "Добавить друга", size: .compact) { addSheet }
+        .hostWindow(isPresented: $showSync, frameName: "friends-sync", onDismiss: {
             if let t = auth.token { Task { await vm.enrich(token: t) } }
         }) { FriendsSyncView(userID: userID, vm: vm) }
         .refreshable { if let t = auth.token { await vm.load(userID: userID, token: t) } }

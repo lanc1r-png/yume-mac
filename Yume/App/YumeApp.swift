@@ -10,9 +10,10 @@ struct YumeApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("Yume") {
             RootView()
                 .frame(minWidth: MacDesign.windowMinWidth, minHeight: MacDesign.windowMinHeight)
+                .background(NativeWindowChrome())
         }
         .defaultSize(width: 1280, height: 820)
         .commands {

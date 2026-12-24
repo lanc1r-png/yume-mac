@@ -104,7 +104,7 @@ struct MacShell: View {
             if value != normalized { selection = normalized }
         }
         .onChange(of: router.pendingTitle?.id, initial: true) { _, _ in openPendingTitle() }
-        .hostWindow(item: $quickOpen) { q in
+        .hostWindow(item: $quickOpen, frameName: "title") { q in
             NavigationStack {
                 if MacNavigationPolicy.platform(q.site).supportsDownloads {
                     NovelDetailView(novel: Novel(q.anime))
@@ -123,14 +123,13 @@ struct MacShell: View {
                 .help("Универсальный поиск (⌘K)")
             }
         }
-        .sheet(isPresented: $showUniversalSearch) {
+        .macSheet(isPresented: $showUniversalSearch, size: .wide, showsClose: false) {
             UniversalSearchView(query: $query) { hit in
                 showUniversalSearch = false
                 // Detail is pushed inside the main site's catalog (not an unscoped auxiliary window).
                 platform = hit.site.key
                 router.openSearchTitle(site: hit.site, anime: hit.anime)
             }
-            .frame(minWidth: 700, idealWidth: 940, minHeight: 490, idealHeight: 690)
         }
     }
 

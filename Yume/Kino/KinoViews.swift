@@ -331,7 +331,6 @@ struct KinoHomeView: View {
             .refreshable { await vm.load(force: true) }
             .statusBarBlur()
             .background(AppBackground())
-            .toolbar(.hidden, for: .navBar)
             .task { await vm.load() }
         }
     }
@@ -540,7 +539,6 @@ struct KinoCatalogView: View {
             .refreshable { reloadKey += 1 }
             .statusBarBlur()
             .background(AppBackground())
-            .toolbar(.hidden, for: .navBar)
             .onAppear(perform: applyPending)
             .onChange(of: router.pending?.path) { _, _ in applyPending() }
         }
@@ -693,7 +691,6 @@ struct KinoFavoritesView: View {
             }
             .statusBarBlur()
             .background(AppBackground())
-            .toolbar(.hidden, for: .navBar)
         }
     }
 
@@ -761,8 +758,8 @@ struct KinoDetailView: View {
                 }
             }
         }
-        .fullScreenCover(item: $playing) { req in KinoPlayerScreen(request: req) }
-        .fullScreenCover(item: $webPlayer) { t in KinoWebPlayerScreen(url: t.url, title: shown.title) }
+        .hostWindow(item: $playing, frameName: "kino-player") { req in KinoPlayerScreen(request: req) }
+        .hostWindow(item: $webPlayer, frameName: "kino-web") { t in KinoWebPlayerScreen(url: t.url, title: shown.title) }
         .task { if detail == nil { await load() } }
     }
 

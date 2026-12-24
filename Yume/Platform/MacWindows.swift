@@ -31,13 +31,16 @@ final class HostWindow: NSObject, NSWindowDelegate {
         hideChromeInFullscreen ? [.fullScreen, .hideDock, .hideMenuBar] : proposed
     }
 
-    init<V: View>(title: String, size: CGSize, content: V) {
+    init<V: View>(title: String, size: CGSize, frameName: String?, content: V) {
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.title = title
-        w.contentMinSize = NSSize(width: 720, height: 480)
+        let visible = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame
+        let minSize = NSSize(width: min(720, visible?.width ?? 720), height: min(480, max(240, (visible?.height ?? 540) - 60)))
+        w.contentMinSize = minSize
+        w.collectionBehavior.insert(.fullScreenPrimary)
         window = w
         super.init()
         let root = AnyView(
@@ -48,9 +51,37 @@ final class HostWindow: NSObject, NSWindowDelegate {
         let hc = NSHostingController(rootView: root)
         hc.sizingOptions = []
         w.contentViewController = hc
-        w.setContentSize(size)
+        let fitting = CGSize(width: min(size.width, max(minSize.width, (visible?.width ?? size.width) - 40)),
+                             height: min(size.height, max(minSize.height, (visible?.height ?? size.height) - 60)))
+        w.setContentSize(fitting)
         w.center()
+        if let frameName {
+            let name = "Yume.RC2." + frameName
+            if !w.setFrameUsingName(name) { w.center() }
+            let frame = w.frame
+            // Restore on the display where most of the window was located.
+            // If that display disconnected, keep the titlebar reachable.
+            let screen = NSScreen.screens.max { lhs, rhs in
+                let l = lhs.visibleFrame.intersection(frame)
+                let r = rhs.visibleFrame.intersection(frame)
+                return (l.isNull ? 0 : l.width * l.height) < (r.isNull ? 0 : r.width * r.height)
+            }
+            if let screen, !screen.visibleFrame.intersection(frame).isNull {
+                let area = screen.visibleFrame
+                let width = min(frame.width, area.width)
+                let height = min(frame.height, area.height)
+                let adjusted = NSRect(x: min(max(frame.minX, area.minX), area.maxX - width),
+                                      y: min(max(frame.minY, area.minY), area.maxY - height),
+                                      width: width, height: height)
+                if adjusted != frame { w.setFrame(adjusted, display: false) }
+            } else {
+                w.setContentSize(fitting)
+                w.center()
+            }
+            w.setFrameAutosaveName(name)
+        }
         w.delegate = self
+        NativeWindowChrome.restore(w)
         Self.alive[ObjectIdentifier(self)] = self
         w.makeKeyAndOrderFront(nil)
     }
@@ -79,6 +110,7 @@ struct WindowPresenter<C: View>: ViewModifier {
     @Binding var isPresented: Bool
     var onDismiss: (() -> Void)?
     var size: CGSize
+    var frameName: String?
     @ViewBuilder var content: () -> C
     @State private var host: HostWindow?
 
@@ -91,7 +123,7 @@ struct WindowPresenter<C: View>: ViewModifier {
 
     private func open() {
         guard host == nil else { return }
-        let h = HostWindow(title: "Yume", size: size, content: content())
+        let h = HostWindow(title: "Yume", size: size, frameName: frameName, content: content())
         h.onClose = {
             host = nil
             if isPresented { isPresented = false }
@@ -105,6 +137,7 @@ struct ItemWindowPresenter<I: Identifiable, C: View>: ViewModifier {
     @Binding var item: I?
     var onDismiss: (() -> Void)?
     var size: CGSize
+    var frameName: String?
     @ViewBuilder var content: (I) -> C
     @State private var host: HostWindow?
 
@@ -117,7 +150,7 @@ struct ItemWindowPresenter<I: Identifiable, C: View>: ViewModifier {
 
     private func open() {
         guard host == nil, let i = item else { return }
-        let h = HostWindow(title: "Yume", size: size, content: content(i))
+        let h = HostWindow(title: "Yume", size: size, frameName: frameName, content: content(i))
         h.onClose = {
             host = nil
             if item != nil { item = nil }
@@ -129,15 +162,15 @@ struct ItemWindowPresenter<I: Identifiable, C: View>: ViewModifier {
 
 extension View {
     func hostWindow<C: View>(isPresented: Binding<Bool>, size: CGSize = CGSize(width: 1280, height: 800),
-                             onDismiss: (() -> Void)? = nil,
+                             frameName: String? = nil, onDismiss: (() -> Void)? = nil,
                              @ViewBuilder content: @escaping () -> C) -> some View {
-        modifier(WindowPresenter(isPresented: isPresented, onDismiss: onDismiss, size: size, content: content))
+        modifier(WindowPresenter(isPresented: isPresented, onDismiss: onDismiss, size: size, frameName: frameName, content: content))
     }
 
     func hostWindow<I: Identifiable, C: View>(item: Binding<I?>, size: CGSize = CGSize(width: 1280, height: 800),
-                                              onDismiss: (() -> Void)? = nil,
+                                              frameName: String? = nil, onDismiss: (() -> Void)? = nil,
                                               @ViewBuilder content: @escaping (I) -> C) -> some View {
-        modifier(ItemWindowPresenter(item: item, onDismiss: onDismiss, size: size, content: content))
+        modifier(ItemWindowPresenter(item: item, onDismiss: onDismiss, size: size, frameName: frameName, content: content))
     }
 }
 
@@ -150,12 +183,16 @@ final class YumeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Если главный поток занят, процесс всё равно завершится.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { exit(0) }
+        // Do not overwrite restored defaults with model state from before the import.
+        if BackupManager.didRestore {
+            UserDefaults.standard.synchronize()
+            return .terminateNow
+        }
         NotificationCenter.default.post(name: .yumeWillQuit, object: nil)
         HostWindow.closeAll()
         MainActor.assumeIsolated {
             ProgressStore.shared.flush()
+            ReadPosStore.shared.flush()
             ActivityStore.shared.flush()
         }
         return .terminateNow

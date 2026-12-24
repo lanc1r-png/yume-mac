@@ -355,9 +355,12 @@ final class ReadPosStore {
     func get(_ k: Int) -> ReadPos? { items[String(k)] }
 
     private var saveTask: Task<Void, Never>?
+    private var dirty = false
 
     func set(_ k: Int, _ pos: ReadPos) {
+        guard !BackupManager.didRestore else { return }
         items[String(k)] = pos
+        dirty = true
         if items.count > 300 {
             let keep = items.sorted { $0.value.t > $1.value.t }.prefix(250)
             items = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
@@ -373,11 +376,15 @@ final class ReadPosStore {
 
     func flush() {
         saveTask?.cancel(); saveTask = nil
-        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        guard dirty, !BackupManager.didRestore else { return }
+        if let d = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(d, forKey: key)
+            dirty = false
+        }
     }
 
     func clear() {
-        saveTask?.cancel(); saveTask = nil
+        saveTask?.cancel(); saveTask = nil; dirty = false
         items = [:]
         UserDefaults.standard.removeObject(forKey: key)
     }
@@ -424,6 +431,7 @@ struct FitImage: View {
     let url: URL
     @State private var image: UIImage?
     @State private var failed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -440,21 +448,24 @@ struct FitImage: View {
     }
 
     private func load() async {
+        image = nil; failed = false
         if url.isFileURL {
             let key = ImageCache.key(url, 1600)
             if let c = ImageCache.shared.object(forKey: key) { image = c; return }
-            let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                guard let d = try? Data(contentsOf: url) else { return nil }
+            let task = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled, let d = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
                 return ImageLoader.downsample(d, maxPixel: 1600)
-            }.value
+            }
+            let img = await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled else { return }
             if let img { ImageCache.store(img, key); image = img } else { failed = true }
             return
         }
-        let key = ImageCache.key(url, 1600)
+        let key = ImageCache.key(url, 1600, referer: LibSite.ranobe.referer)
         if let c = ImageCache.shared.object(forKey: key) { image = c; return }
-        if let img = await ImageLoader.shared.image(url, referer: LibSite.ranobe.referer, maxPixel: 1600) {
+        if let img = await ImageLoader.shared.image(url, referer: LibSite.ranobe.referer, maxPixel: 1600), !Task.isCancelled {
             ImageCache.store(img, key)
-            withAnimation(.easeOut(duration: 0.25)) { image = img }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { image = img }
         } else if !Task.isCancelled {
             failed = true
         }

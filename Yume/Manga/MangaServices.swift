@@ -165,7 +165,12 @@ enum MangaService {
 /// Загрузка страниц манги: по одной попытке на каждый адрес, повтор кругом, без дублей.
 actor MangaImageStore {
     static let shared = MangaImageStore()
-    private var inflight: [String: Task<(UIImage?, String), Never>] = [:]
+    private struct Flight {
+        let id: UUID
+        let task: Task<(UIImage?, String), Never>
+        var waiters: Set<UUID>
+    }
+    private var inflight: [String: Flight] = [:]
     private(set) var lastNote = ""
     private var notes: [String: String] = [:]
     func note(for page: MangaPage) -> String { notes[page.cacheKey as String] ?? "Не удалось загрузить страницу" }
@@ -189,7 +194,13 @@ actor MangaImageStore {
         let key = page.cacheKey
         if let c = ImageCache.shared.object(forKey: key) { return c }
         let id = key as String
-        if let t = inflight[id] { return await t.value.0 }
+        let waiter = UUID()
+        let flight: Flight
+        if var running = inflight[id] {
+            running.waiters.insert(waiter)
+            inflight[id] = running
+            flight = running
+        } else {
         let urls = page.urls
         let pxW = page.pxWidth
         let referer = page.referer
@@ -198,9 +209,8 @@ actor MangaImageStore {
             for u in urls {
                     if Task.isCancelled { return (nil, "Отменено") }
                     if u.isFileURL {
-                        if let data = try? Data(contentsOf: u),
+                        if let data = try? Data(contentsOf: u, options: .mappedIfSafe),
                            let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
-                            ImageCache.store(img, key)
                             return (img, "")
                         }
                         note = "файл страницы не читается"
@@ -216,7 +226,6 @@ actor MangaImageStore {
                         if code == 429 { return (nil, "CDN ограничил запросы. Повторите после паузы.") }
                         if (200..<300).contains(code) {
                             if let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
-                                ImageCache.store(img, key)
                                 return (img, "")
                             }
                             note = "не удалось разобрать картинку (\(data.count) байт, \(resp.mimeType ?? "?"))"
@@ -229,15 +238,33 @@ actor MangaImageStore {
             }
             return (nil, note + "\n" + (urls.first?.absoluteString ?? ""))
         }
-        inflight[id] = t
-        let r = await t.value
-        inflight[id] = nil
+        flight = Flight(id: UUID(), task: t, waiters: [waiter])
+        inflight[id] = flight
+        }
+        let r = await withTaskCancellationHandler(operation: { await flight.task.value },
+            onCancel: { Task { await self.release(key: id, flightID: flight.id, waiter: waiter, cancel: true) } })
+        release(key: id, flightID: flight.id, waiter: waiter, cancel: Task.isCancelled)
+        guard !Task.isCancelled else { return nil }
         if r.0 == nil {
             lastNote = r.1
             if notes.count >= 128 { notes.removeAll(keepingCapacity: true) }
             notes[id] = r.1
-        } else { notes[id] = nil }
+        } else {
+            notes[id] = nil
+            if let img = r.0 { ImageCache.store(img, key) }
+        }
         return r.0
+    }
+
+    private func release(key: String, flightID: UUID, waiter: UUID, cancel: Bool) {
+        guard var flight = inflight[key], flight.id == flightID else { return }
+        flight.waiters.remove(waiter)
+        if flight.waiters.isEmpty {
+            inflight[key] = nil
+            if cancel { flight.task.cancel() }
+        } else {
+            inflight[key] = flight
+        }
     }
 
     /// Preferred CDN order is already supplied by MangaService. Never

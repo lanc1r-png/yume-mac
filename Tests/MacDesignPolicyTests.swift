@@ -39,6 +39,30 @@ struct MacDesignPolicyTests {
             let ratio = AccentContrast.usesDarkText(hex) ? (l + 0.05) / 0.05 : 1.05 / (l + 0.05)
             precondition(ratio >= 4.5, "Accent contrast \(hex): \(ratio)")
         }
+        let narrow = DesktopHomeLayout(viewport: 420)
+        precondition(narrow.posterColumns == 2 && narrow.historyColumns == 1)
+        precondition(!narrow.splitFeatured && !narrow.splitRankings)
+        let wide = DesktopHomeLayout(viewport: 1080)
+        precondition(wide.posterColumns == 6 && wide.historyColumns == 3)
+        precondition(wide.splitFeatured && wide.splitRankings)
+        let large = DesktopHomeLayout(viewport: 2560)
+        precondition(large.pageWidth == 1320 && large.posterColumns == 7)
+        precondition(DesktopHomeLayout(viewport: .nan).contentWidth > 0)
+        for width in [1.0, 320, 420, 600, 800, 900, 1080, 1320, 2560] {
+            let layout = DesktopHomeLayout(viewport: width)
+            precondition(layout.posterWidth > 0)
+            let total = layout.posterWidth * Double(layout.posterColumns)
+                + DesktopHomeLayout.posterGap * Double(layout.posterColumns - 1)
+            precondition(abs(total - layout.contentWidth) < 0.001)
+        }
+        precondition(DesktopHomeLayout.resumeFraction(completed: 15, total: 30) == 0.5)
+        precondition(DesktopHomeLayout.resumeFraction(completed: 31, total: 30) == 1)
+        precondition(DesktopHomeLayout.resumeFraction(completed: -.infinity, total: 30) == nil)
+        precondition(DesktopHomeLayout.resumeFraction(completed: 1, total: 0) == nil)
+        precondition(DesktopHomeLayout.displayPage(index: 0, count: 21) == 1)
+        precondition(DesktopHomeLayout.displayPage(index: 21, count: 21) == 21)
+        precondition(DesktopHomeLayout.displayPage(index: -1, count: 21) == 1)
+        precondition(DesktopHomeLayout.displayPage(index: 0, count: 0) == nil)
         print("Mac design policy tests passed")
     }
 }

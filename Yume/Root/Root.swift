@@ -24,7 +24,7 @@ struct RootView: View {
     @State private var showDone = false
     @State private var foundText = ""
 
-    private func applyFound() {
+    @MainActor private func applyFound() {
         let r = BackupManager.readAppFolderCopy()
         if let d = r.0, BackupManager.restore(d) != nil {
             BackupManager.acceptExternal()
@@ -44,8 +44,15 @@ struct RootView: View {
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { ProgressStore.shared.flush(); ActivityStore.shared.flush() }
-            if phase == .background { BackupManager.writeAuto() }
+            guard !MacLaunchSmoke.enabled, !BackupManager.didRestore else { return }
+            if phase != .active {
+                ProgressStore.shared.flush()
+                ReadPosStore.shared.flush()
+                ActivityStore.shared.flush()
+            }
+            if phase == .background {
+                Task.detached(priority: .utility) { BackupManager.writeAutoIfDue() }
+            }
             if phase == .active { Task { await FavUpdater.refreshIfDue() } }
             if phase == .active, let d = BackupManager.externalCopyDate() {
                 foundText = ruDate(d)
@@ -53,12 +60,16 @@ struct RootView: View {
             }
         }
         .task {
+            if MacLaunchSmoke.enabled {
+                await MacLaunchSmoke.probe(platform: platform, route: router.tab)
+                return
+            }
             // Копия при запуске пишется в фоне: сборка и запись всего хранилища не задерживают первый экран.
             if let d = BackupManager.externalCopyDate() {
                 foundText = ruDate(d)
                 showFound = true
             } else {
-                Task.detached(priority: .utility) { BackupManager.writeAuto() }
+                Task.detached(priority: .utility) { BackupManager.writeAutoIfDue() }
             }
             newBadge = FavMetaStore.shared.totalNew(FavoritesStore.current.items)
             await FavUpdater.refreshIfDue()

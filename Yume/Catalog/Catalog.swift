@@ -198,7 +198,7 @@ struct FilterSheet: View {
             HStack {
                 Text("Фильтры каталога").font(.title2.bold())
                 Spacer()
-                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Отмена") { dismiss() }.macDialogCancel { dismiss() }
             }
             .padding(18)
             Divider()
@@ -505,7 +505,6 @@ struct CatalogView: View {
                 .refreshable { await RequestGate.$refreshMetadata.withValue(true) { await vm.reload() } }
             }
             .background(AppBackground())
-            .toolbar(.hidden, for: .navBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
             .navigationDestination(isPresented: $showRandom) { randomDestination }
@@ -517,7 +516,7 @@ struct CatalogView: View {
                     }.id(target.id)
                 }
             }
-            .macSheet(isPresented: $showFilters) { FilterSheet(vm: vm) }
+            .macSheet(isPresented: $showFilters, size: .wide, showsClose: false) { FilterSheet(vm: vm) }
             .task(id: vm.filter) {
                 if vm.hasCurrentResults { return }
                 try? await Task.sleep(nanoseconds: 350_000_000)

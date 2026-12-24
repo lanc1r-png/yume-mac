@@ -77,7 +77,7 @@ final class ActivityStore: ObservableObject {
     }
 
     func flush() {
-        guard dirty else { return }
+        guard dirty, !BackupManager.didRestore else { return }
         if let d = try? JSONEncoder().encode(days) {
             UserDefaults.standard.set(d, forKey: key)
             dirty = false

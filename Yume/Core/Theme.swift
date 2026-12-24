@@ -213,42 +213,95 @@ struct GlassPill: View {
     }
 }
 
+/// Shared macOS title header: the cover stays proportional, the content
+/// determines the height, and the artwork tint is confined to this card.
 struct TitleHero: View {
     let cover: URL?
     let title: String
     let subtitle: String?
     let pills: [(String, String)]
     var action: AnyView? = nil
-    var body: some View {
-        HStack(alignment: .top, spacing: 28) {
-            RemoteImage(url: cover, maxPixel: 700)
-                .frame(width: 200, height: 300)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 0.7))
-                .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
-            VStack(alignment: .leading, spacing: 10) {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var width: CGFloat = 800
+
+    private var compact: Bool { width < 650 }
+    private var stacked: Bool { width < 410 }
+    private var coverWidth: CGFloat { compact ? 124 : 166 }
+
+    private var poster: some View {
+        RemoteImage(url: cover, maxPixel: 600)
+            .frame(width: coverWidth, height: coverWidth * 1.5)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.12), radius: 10, y: 5)
+            .accessibilityHidden(true)
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text(title)
-                    .font(.largeTitle.weight(.bold))
+                    .font(compact ? .title2.weight(.bold) : .title.weight(.bold))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.title3).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(subtitle).font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
-                if !pills.isEmpty {
-                    FlowLayout(spacing: 8) {
-                        ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
-                            GlassPill(icon: p.0, text: p.1, tint: p.0 == "star.fill" ? .yellow : nil)
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-                Spacer(minLength: 0)
-                if let action { action.padding(.bottom, 2) }
             }
-            Spacer(minLength: 0)
+            if !pills.isEmpty {
+                FlowLayout(spacing: 7) {
+                    ForEach(Array(pills.enumerated()), id: \.offset) { _, p in
+                        Label(p.1, systemImage: p.0)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(p.0 == "star.fill" ? (scheme == .dark ? Color.yellow : Color(red: 0.48, green: 0.31, blue: 0.0)) : Color.primary)
+                            .lineLimit(1).frame(maxWidth: 230)
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(Theme.base.opacity(0.85), in: Capsule())
+                            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.09), lineWidth: 1).allowsHitTesting(false) }
+                            .help(p.1)
+                    }
+                }
+            }
+            if let action { action.padding(.top, 4) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 4)
+    }
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: compact ? 16 : 24))
+        layout {
+            poster
+            metadata
+        }
+        .padding(compact ? 16 : 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                Theme.base
+                Theme.card
+                if contrast != .increased {
+                    CoverTintLayer(url: cover, strength: scheme == .dark ? 0.34 : 0.22, horizontal: true)
+                    LinearGradient(colors: [.clear, Theme.base.opacity(0.85)],
+                                   startPoint: .leading, endPoint: .trailing)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .allowsHitTesting(false)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18).strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
@@ -261,10 +314,13 @@ struct PrimaryActionButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon).font(.headline)
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(.subheadline.weight(.semibold))
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(AccentContrast.usesDarkText(accentHex) ? Color.black : Color.white)
-            .frame(maxWidth: Metrics.actionWidth, minHeight: Metrics.actionHeight)
+            .padding(.horizontal, 18).padding(.vertical, 10)
+            .frame(minHeight: 42)
             .background(Color(hex: accentHex), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.pressable)
@@ -275,63 +331,143 @@ struct PrimaryActionButton: View {
 struct GenreStrip: View {
     let genres: [NamedItem]
     var tags: [NamedItem] = []
+    @State private var allTags = false
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(genres.enumerated()), id: \.offset) { _, g in
-                    Button {
-                        guard let id = g.id else { return }
-                        Haptics.tap()
-                        AppRouter.shared.openCatalog(genre: id)
-                    } label: {
-                        Text(g.title)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Theme.accent.opacity(0.2), in: Capsule())
-                            .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 0.6))
+        VStack(alignment: .leading, spacing: 10) {
+            if !genres.isEmpty {
+                Text("Жанры").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                FlowLayout(spacing: 7) {
+                    ForEach(Array(genres.enumerated()), id: \.offset) { _, g in
+                        Button {
+                            guard let id = g.id else { return }
+                            Haptics.tap()
+                            AppRouter.shared.openCatalog(genre: id)
+                        } label: {
+                            Text(g.title)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1).frame(maxWidth: 210)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Theme.accent.opacity(0.16), in: Capsule())
+                        }
+                        .buttonStyle(.pressable)
+                        .disabled(g.id == nil)
+                        .help(g.title)
                     }
-                    .buttonStyle(.pressable)
-                }
-                ForEach(Array(tags.enumerated()), id: \.offset) { _, t in
-                    Button {
-                        guard let id = t.id else { return }
-                        Haptics.tap()
-                        AppRouter.shared.openCatalog(tag: id)
-                    } label: {
-                        Text("#" + t.title)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Theme.chip, in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
                 }
             }
-            .padding(.horizontal, 16)
+            if !tags.isEmpty {
+                Text("Теги").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                FlowLayout(spacing: 7) {
+                    ForEach(Array((allTags ? tags : Array(tags.prefix(8))).enumerated()), id: \.offset) { _, t in
+                        Button {
+                            guard let id = t.id else { return }
+                            Haptics.tap()
+                            AppRouter.shared.openCatalog(tag: id)
+                        } label: {
+                            Text("#" + t.title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1).frame(maxWidth: 210)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Theme.chip, in: Capsule())
+                        }
+                        .buttonStyle(.pressable)
+                        .disabled(t.id == nil)
+                        .help(t.title)
+                    }
+                }
+                if tags.count > 8 {
+                    Button(allTags ? "Свернуть теги" : "Ещё \(tags.count - 8) тегов") { allTags.toggle() }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
         }
-        .padding(.horizontal, -16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
 struct SummaryCard: View {
     let text: String
     @Binding var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var collapsedHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    private var descriptionText: some View {
+        Text(text).font(.callout).lineSpacing(4)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(text).font(.callout).lineSpacing(3).lineLimit(expanded ? nil : 5)
-            if text.count > 220 {
-                Button(expanded ? "Свернуть" : "Читать полностью") {
-                    withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
+            Text("Описание").font(.headline).accessibilityAddTraits(.isHeader)
+            descriptionText
+                .lineLimit(expanded ? nil : 5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                    if !expanded { collapsedHeight = $0 }
                 }
-                .font(.footnote.weight(.bold))
+                .background(alignment: .topLeading) {
+                    // Measure the full text at the same width, without affecting layout.
+                    descriptionText.lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                }
+                .textSelection(.enabled)
+            if expanded || (collapsedHeight > 0 && fullHeight > collapsedHeight + 1) {
+                Button(expanded ? "Свернуть" : "Читать полностью") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
+                }
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(Theme.accent)
             }
         }
-        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
+    }
+}
+
+/// A reading-width description and a tag column on wider windows.
+/// A single column on smaller windows retains the same controls and state.
+struct TitleOverview: View {
+    let summary: String?
+    let genres: [NamedItem]
+    let tags: [NamedItem]
+    @Binding var expanded: Bool
+    @State private var width: CGFloat = 0
+
+    private var hasSummary: Bool { !(summary ?? "").isEmpty }
+    private var hasTags: Bool { !genres.isEmpty || !tags.isEmpty }
+
+    var body: some View {
+        if hasSummary || hasTags {
+            let columns = width >= 820 && hasSummary && hasTags
+            let layout = columns ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+            layout {
+                if let summary, !summary.isEmpty {
+                    SummaryCard(text: summary, expanded: $expanded)
+                        .padding(18)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                }
+                if hasTags {
+                    GenreStrip(genres: genres, tags: tags)
+                        .padding(18)
+                        .frame(maxWidth: columns ? 320 : .infinity, alignment: .leading)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        }
     }
 }
 
@@ -361,5 +497,17 @@ struct FlowLayout: Layout {
             x += sz.width + spacing
             rowH = max(rowH, sz.height)
         }
+    }
+}
+
+
+// The scroll view itself still fills the native window; text and rows keep a
+// readable maximum width, on both built-in and external displays.
+extension View {
+    func titleDetailColumn() -> some View {
+        padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 1120, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .top)
     }
 }
