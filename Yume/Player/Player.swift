@@ -85,9 +85,11 @@ struct WebPlayerView: NSViewRepresentable {
 /// One AVPlayerView stays mounted for both ordinary and fullscreen playback.
 struct DesktopAVPlayer: NSViewRepresentable {
     let player: AVPlayer
+    var systemControls = false
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
-        view.controlsStyle = .floating
+        view.controlsStyle = systemControls ? .floating : .none
+        view.videoGravity = .resizeAspect
         view.allowsPictureInPicturePlayback = true
         view.showsFullScreenToggleButton = false
         view.player = player
@@ -95,7 +97,152 @@ struct DesktopAVPlayer: NSViewRepresentable {
     }
     func updateNSView(_ view: AVPlayerView, context: Context) {
         if view.player !== player { view.player = player }
+        let style: AVPlayerViewControlsStyle = systemControls ? .floating : .none
+        if view.controlsStyle != style { view.controlsStyle = style }
     }
+}
+
+/// One controller per actual host window. No global key-window targeting or
+/// replacement AVPlayer/WKWebView when the window enters fullscreen.
+@MainActor
+private final class AnimeWindowState: ObservableObject {
+    @Published private(set) var fullscreen = false
+    @Published private(set) var visible = true
+    private(set) weak var window: NSWindow?
+    private var lastActivity = ProcessInfo.processInfo.systemUptime
+    private var hovering: Set<String> = []
+    private var scrubbing = false
+    private var lastToggle: Double = -10
+    private var transitionUntil: Double = -10
+    var isTransitioning: Bool { ProcessInfo.processInfo.systemUptime < transitionUntil }
+
+    func attach(_ window: NSWindow) {
+        self.window = window
+        refreshFullscreen()
+    }
+
+    func detach(_ window: NSWindow) {
+        if self.window === window { self.window = nil }
+    }
+
+    func activity() {
+        lastActivity = ProcessInfo.processInfo.systemUptime
+        if !visible { visible = true }
+    }
+
+    func hover(_ id: String, _ inside: Bool) {
+        if inside {
+            hovering.insert(id)
+            activity()
+        } else {
+            hovering.remove(id)
+            lastActivity = ProcessInfo.processInfo.systemUptime
+        }
+    }
+
+    func forget(_ id: String) {
+        hovering.remove(id)
+        if id == "transport" { scrubbing = false }
+    }
+
+    func setScrubbing(_ editing: Bool) {
+        scrubbing = editing
+        activity()
+    }
+
+    func beginTransition() {
+        transitionUntil = ProcessInfo.processInfo.systemUptime + 2
+        activity()
+    }
+
+    func endTransition() {
+        transitionUntil = -10
+        refreshFullscreen()
+        activity()
+    }
+
+    func refreshFullscreen() {
+        guard let window else { return }
+        let actual = window.styleMask.contains(.fullScreen)
+        if fullscreen != actual {
+            fullscreen = actual
+            hovering.removeAll()
+            scrubbing = false
+            activity()
+        }
+    }
+
+    func toggleFullscreen() {
+        guard let window, window.attachedSheet == nil, !isTransitioning else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastToggle >= 0.8 else { return }
+        lastToggle = now
+        beginTransition()
+        window.toggleFullScreen(nil)
+    }
+
+    func tick(canHide: Bool) {
+        refreshFullscreen()
+        if !canHide || isTransitioning { activity(); return }
+        if visible && DesktopPlaybackPolicy.hideControls(elapsed: ProcessInfo.processInfo.systemUptime - lastActivity,
+                                                        canHide: canHide,
+                                                        interacting: scrubbing || !hovering.isEmpty) {
+            visible = false
+        }
+    }
+}
+
+/// Local AppKit events include the AVKit view and WKWebView without
+/// intercepting their clicks, scrolling or keyboard events.
+@MainActor
+private struct AnimeWindowProbe: NSViewRepresentable {
+    let state: AnimeWindowState
+
+    final class Probe: NSView {
+        weak var state: AnimeWindowState?
+        private weak var tracked: NSWindow?
+        private var previousMouseEvents = false
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            cleanup()
+            guard let window else { return }
+            tracked = window
+            previousMouseEvents = window.acceptsMouseMovedEvents
+            window.acceptsMouseMovedEvents = true
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, self.window === window else { return }
+                self.state?.attach(window)
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged,
+                                                                 .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+                guard let self, event.window === self.tracked else { return event }
+                self.state?.activity()
+                return event
+            }
+        }
+
+        func cleanup() {
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            if let tracked {
+                tracked.acceptsMouseMovedEvents = previousMouseEvents
+                state?.detach(tracked)
+            }
+            tracked = nil
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ view: Probe, context: Context) { view.state = state }
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.cleanup() }
 }
 
 struct FullscreenPlayer: NSViewRepresentable {
@@ -163,6 +310,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var playbackError: String?
     @Published var speed = 1.0
     @Published var muted = false
+    @Published var volume = 1.0
     @Published private(set) var buffering = false
     private var revision = UUID()
     private var ready = false
@@ -397,8 +545,6 @@ final class PlayerViewModel: ObservableObject {
         pickQuality(next)
     }
 
-    func openFullscreen() { MacFullscreen.toggle() }
-
     func forceWeb() {
         savePosition()
         revision = UUID()
@@ -423,11 +569,50 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func toggleMute() {
-        muted.toggle()
+        muted = !(player?.isMuted ?? muted)
         player?.isMuted = muted
     }
 
+    func setVolume(_ value: Double) {
+        guard value.isFinite else { return }
+        volume = min(max(value, 0), 1)
+        player?.volume = Float(volume)
+    }
+
+    func togglePlayback() {
+        guard let p = player else { return }
+        if p.timeControlStatus == .paused {
+            wantsPlay = true
+            if offline { wasPlayingOffline = true }
+            if ready { p.playImmediately(atRate: Float(speed)) }
+        } else {
+            wantsPlay = false
+            wasPlayingOffline = false
+            p.pause()
+        }
+        updateNowPlaying()
+    }
+
+    func seek(to seconds: Double) {
+        guard let p = player, ready,
+              let duration = DesktopPlaybackPolicy.timelineDuration(p.currentItem?.duration.seconds ?? 0),
+              let target = DesktopPlaybackPolicy.position(seconds, duration: duration) else { return }
+        p.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self, weak p] completed in
+            Task { @MainActor in
+                guard completed, let self, let p, self.player === p else { return }
+                self.savePosition()
+                self.updateNowPlaying()
+            }
+        }
+    }
+
+    func retryStream() {
+        if let q = qualities.first(where: { $0.id == currentQuality }) { pickQuality(q) }
+        else if let current { select(current) }
+    }
+
     private func resetPlayer() {
+        if let p = player { volume = Double(p.volume); muted = p.isMuted }
         detachObserver()
         statusObs = nil; rateKVO = nil
         player?.pause(); player = nil
@@ -444,7 +629,7 @@ final class PlayerViewModel: ObservableObject {
         buffering = true
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let p = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-        p.defaultRate = Float(speed); p.isMuted = muted
+        p.defaultRate = Float(speed); p.isMuted = muted; p.volume = Float(volume)
         player = p
         let id = episodeID
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self, weak p] t in
@@ -573,10 +758,7 @@ final class PlayerViewModel: ObservableObject {
         }
         bind(c.playCommand) { $0.player?.play() }
         bind(c.pauseCommand) { $0.player?.pause() }
-        bind(c.togglePlayPauseCommand) { vm in
-            guard let p = vm.player else { return }
-            if p.timeControlStatus == .paused { p.play() } else { p.pause() }
-        }
+        bind(c.togglePlayPauseCommand) { $0.togglePlayback() }
         c.skipForwardCommand.preferredIntervals = [10]
         c.skipBackwardCommand.preferredIntervals = [10]
         bind(c.skipForwardCommand) { $0.skip(10) }
@@ -639,6 +821,132 @@ final class PlayerViewModel: ObservableObject {
     }
 }
 
+/// A transport controls layer independent of AVKit's floating controls.
+/// Its timeline refreshes only while visible; persistence retains the existing
+/// five-second observer and immediate save on a deliberate seek.
+@MainActor
+private struct AnimeTransportBar: View {
+    @ObservedObject var vm: PlayerViewModel
+    let player: AVPlayer
+    let windowState: AnimeWindowState
+    let fullscreen: Bool
+    @State private var draft: Double?
+    @State private var scrubbing = false
+
+    private func transportButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            windowState.activity()
+            action()
+        } label: {
+            Image(systemName: symbol).font(.system(size: 16, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func speedMenu() -> some View {
+        Menu {
+            ForEach([0.5, 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
+                Button {
+                    vm.setSpeed(rate)
+                    windowState.activity()
+                } label: {
+                    if vm.speed == rate { Label("\(rate, specifier: "%.2g")×", systemImage: "checkmark") }
+                    else { Text("\(rate, specifier: "%.2g")×") }
+                }
+            }
+        } label: {
+            Text("\(vm.speed, specifier: "%.2g")×")
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 42, minHeight: 34)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("Скорость воспроизведения")
+        .accessibilityLabel("Скорость воспроизведения")
+    }
+
+    private func timeline(position: Double, duration: Double?) -> some View {
+        let maximum = duration ?? 1
+        let value = min(max(draft ?? position, 0), maximum)
+        return HStack(spacing: 10) {
+            Text(DesktopPlaybackPolicy.timeLabel(duration == nil ? position : value))
+                .font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .leading)
+            Slider(value: Binding(get: { value }, set: { newValue in
+                if scrubbing { draft = newValue }
+                else { vm.seek(to: newValue) }
+                windowState.activity()
+            }), in: 0...maximum) { editing in
+                if editing {
+                    draft = value
+                    scrubbing = true
+                } else {
+                    if let draft { vm.seek(to: draft) }
+                    draft = nil
+                    scrubbing = false
+                }
+                windowState.setScrubbing(editing)
+            }
+            .tint(Theme.accent)
+            .disabled(duration == nil)
+            .accessibilityLabel("Позиция видео")
+            Text(duration.map { DesktopPlaybackPolicy.timeLabel($0) } ?? "--:--")
+                .font(.caption.monospacedDigit()).frame(minWidth: 42, alignment: .trailing)
+        }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let duration = DesktopPlaybackPolicy.timelineDuration(player.currentItem?.duration.seconds ?? 0)
+            let position = DesktopPlaybackPolicy.position(player.currentTime().seconds, duration: duration ?? 0) ?? 0
+            VStack(spacing: 4) {
+                timeline(position: position, duration: duration)
+                HStack(spacing: 5) {
+                    transportButton("gobackward.10", "Назад на 10 секунд (←)") { vm.skip(-10) }
+                    transportButton(player.timeControlStatus == .paused ? "play.fill" : "pause.fill",
+                                    player.timeControlStatus == .paused ? "Воспроизвести (Пробел)" : "Пауза (Пробел)") {
+                        vm.togglePlayback()
+                    }
+                    transportButton("goforward.10", "Вперёд на 10 секунд (→)") { vm.skip(10) }
+                    Spacer(minLength: 4)
+                    transportButton(player.isMuted ? "speaker.slash" : "speaker.wave.2", "Звук (M)") { vm.toggleMute() }
+                    Slider(value: Binding(get: { Double(player.volume) }, set: {
+                        vm.setVolume($0)
+                        windowState.activity()
+                    }), in: 0...1) { editing in
+                        windowState.setScrubbing(editing)
+                    }
+                    .tint(.white)
+                    .frame(width: 76)
+                    .accessibilityLabel("Громкость")
+                    speedMenu()
+                    transportButton(fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                                    fullscreen ? "Выйти из полноэкранного режима (F / Esc)" : "Полноэкранный режим (F)") {
+                        windowState.toggleFullscreen()
+                    }
+                }
+            }
+            .padding(.horizontal, 15).padding(.vertical, 9)
+            .foregroundStyle(.white)
+            .tint(.white)
+            .environment(\.colorScheme, .dark)
+            .background(Color(red: 0.075, green: 0.075, blue: 0.09).opacity(0.94),
+                        in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        }
+        .frame(maxWidth: 760)
+        .onHover { windowState.hover("transport", $0) }
+        .onDisappear { windowState.forget("transport") }
+    }
+}
+
 struct PlayerScreen: View {
     let animeTitle: String
     var anime: Anime? = nil
@@ -648,6 +956,10 @@ struct PlayerScreen: View {
     @State private var inspector = true
     @State private var inspectorTab = "episodes"
     @State private var compactInspector = false
+    @State private var retryAttempt = 0
+    @AppStorage("anime.player.systemControls") private var systemControls = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var windowState = AnimeWindowState()
     @StateObject private var vm = PlayerViewModel()
     @Environment(\.hostDismiss) private var dismiss
 
@@ -672,8 +984,9 @@ struct PlayerScreen: View {
     private func seekPlayer(_ seconds: Double) { vm.skip(seconds) }
 
     private func go(_ ep: EpisodeShort?) {
-        guard let ep = ep else { return }
+        guard let ep = ep, ep.id != current.id else { return }
         Haptics.tap()
+        windowState.activity()
         vm.stop()
         current = ep
     }
@@ -710,52 +1023,74 @@ struct PlayerScreen: View {
         return out
     }
 
-    private var controls: some View {
-        VStack(spacing: 4) {
-        HStack(spacing: 8) {
-            arrow("chevron.left", prevEpisode)
-            Menu {
-                ForEach(sourceNames, id: \.self) { n in
-                    Section(n) {
-                        ForEach(vm.variants.filter { ($0.player.isEmpty ? "Другие" : $0.player) == n }) { v in
-                            Button { vm.select(v) } label: {
-                                if v.id == vm.current?.id { Label(v.title, systemImage: "checkmark") }
-                                else { Text(v.title) }
-                            }
+    private var sourcePicker: some View {
+        Menu {
+            ForEach(sourceNames, id: \.self) { n in
+                Section(n) {
+                    ForEach(vm.variants.filter { ($0.player.isEmpty ? "Другие" : $0.player) == n }) { v in
+                        Button {
+                            vm.select(v)
+                            windowState.activity()
+                        } label: {
+                            if v.id == vm.current?.id { Label(v.title, systemImage: "checkmark") }
+                            else { Text(v.title) }
                         }
                     }
                 }
-                if let v = vm.current, v.isWeb {
-                    Divider()
-                    if v.kodik && !vm.showWeb {
-                        Button { vm.forceWeb() } label: { Label("Веб-плеер вместо прямого", systemImage: "globe") }
+            }
+            if let v = vm.current, v.isWeb {
+                Divider()
+                if v.kodik && !vm.showWeb {
+                    Button { vm.forceWeb(); windowState.activity() } label: {
+                        Label("Веб-плеер вместо прямого", systemImage: "globe")
                     }
-                    Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
+                }
+                Link(destination: v.url) { Label("Открыть в Safari", systemImage: "safari") }
+            }
+        } label: {
+            pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(vm.variants.isEmpty)
+        .help("Выбрать озвучку и источник")
+    }
+
+    @ViewBuilder
+    private var qualityPicker: some View {
+        if vm.qualities.count > 1 {
+            Menu {
+                ForEach(vm.qualities) { q in
+                    Button { vm.pickQuality(q); windowState.activity() } label: {
+                        if q.id == vm.currentQuality { Label(q.title, systemImage: "checkmark") }
+                        else { Text(q.title) }
+                    }
                 }
             } label: {
-                pill(vm.current?.title ?? (vm.isLoading ? "Загрузка…" : "Озвучка"))
+                pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
+                    .frame(maxWidth: 110)
             }
-            .disabled(vm.variants.isEmpty)
-            if vm.qualities.count > 1 {
-                Menu {
-                    ForEach(vm.qualities) { q in
-                        Button { vm.pickQuality(q) } label: {
-                            if q.id == vm.currentQuality { Label(q.title, systemImage: "checkmark") }
-                            else { Text(q.title) }
-                        }
-                    }
-                } label: {
-                    pill(vm.qualities.first(where: { $0.id == vm.currentQuality })?.title ?? "Качество")
-                        .frame(maxWidth: 110)
-                }
-            }
-            arrow("chevron.right", nextEpisode)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Качество видео")
         }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                arrow("chevron.left", prevEpisode)
+                sourcePicker
+                qualityPicker
+                arrow("chevron.right", nextEpisode)
+            }
         if let n = vm.note, !n.isEmpty {
             Text(n)
                 .font(.caption2)
                 .foregroundStyle(.orange)
                 .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .help(n)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
@@ -778,6 +1113,8 @@ struct PlayerScreen: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
+                .lineLimit(2)
+                .help(vm.sourceNote)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
@@ -785,38 +1122,74 @@ struct PlayerScreen: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
+    private var playerOptions: some View {
+        Menu {
+            Toggle("Системные элементы AVKit (PiP / AirPlay)", isOn: $systemControls)
+                .disabled(vm.usesWeb)
+            Button("Показать управление (H)") { windowState.activity() }
+        } label: {
+            Image(systemName: "gearshape").frame(width: 30, height: 30)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("Настройки плеера")
+        .accessibilityLabel("Настройки плеера")
+    }
+
+    private var fullscreenButton: some View {
+        Button { windowState.toggleFullscreen() } label: {
+            Image(systemName: windowState.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                .font(.headline)
+                .frame(width: 36, height: 34)
+        }
+        .buttonStyle(.plain)
+        .help(windowState.fullscreen ? "Выйти из полного экрана (F / Esc)" : "Полноэкранный режим (F)")
+        .accessibilityLabel(windowState.fullscreen ? "Выйти из полного экрана" : "На весь экран")
+    }
+
     private var mediaBar: some View {
         HStack(spacing: 12) {
-            if !vm.usesWeb, vm.player != nil {
-                Button { vm.skip(-10) } label: { Image(systemName: "gobackward.10") }
-                    .help("Назад на 10 секунд (←)")
-                Button { vm.skip(10) } label: { Image(systemName: "goforward.10") }
-                    .help("Вперёд на 10 секунд (→)")
-                Menu {
-                    ForEach([0.5, 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
-                        Button { vm.setSpeed(rate) } label: {
-                            if vm.speed == rate { Label("\(rate, specifier: "%.2g")×", systemImage: "checkmark") }
-                            else { Text("\(rate, specifier: "%.2g")×") }
-                        }
-                    }
-                } label: { Text("\(vm.speed, specifier: "%.2g")×") }
-                    .help("Скорость воспроизведения")
-                Button { vm.toggleMute() } label: {
-                    Image(systemName: vm.muted ? "speaker.slash" : "speaker.wave.2")
-                }.help("Выключить или включить звук (M)")
-                Text(vm.buffering ? "Буферизация…" : "AVKit")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                Button { vm.openFullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .help("Полноэкранный режим (F)")
-                // Keep system volume and time scrubber inside AVPlayerView.
-            } else {
-                if vm.usesWeb { Text("Управление в веб-плеере").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
+            if vm.usesWeb {
+                Text("Веб-плеер").font(.caption).foregroundStyle(.secondary)
+            } else if vm.buffering {
+                Text("Буферизация…").font(.caption).foregroundStyle(.secondary)
             }
+            Spacer(minLength: 0)
+            playerOptions
+            fullscreenButton
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 18).padding(.bottom, 8)
+        .padding(.horizontal, 14).padding(.bottom, 6)
+    }
+
+    private var fullscreenHeader: some View {
+        HStack(spacing: 8) {
+            fullscreenButton
+            VStack(alignment: .leading, spacing: 2) {
+                Text(animeTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(current.title).font(.caption).foregroundStyle(.white.opacity(0.78)).lineLimit(1)
+            }
+            .frame(maxWidth: 260, alignment: .leading)
+            Spacer(minLength: 4)
+            arrow("chevron.left", prevEpisode)
+            sourcePicker.frame(maxWidth: 240)
+            qualityPicker
+            arrow("chevron.right", nextEpisode)
+            Button { compactInspector = true; windowState.activity() } label: {
+                Image(systemName: "sidebar.right").frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            .help("Серии и комментарии")
+            .accessibilityLabel("Серии и комментарии")
+            playerOptions
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .foregroundStyle(.white)
+        .tint(.white)
+        .environment(\.colorScheme, .dark)
+        .background(Color(red: 0.075, green: 0.075, blue: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 16))
+        .frame(maxWidth: 900)
+        .onHover { windowState.hover("header", $0) }
+        .onDisappear { windowState.forget("header") }
     }
 
     private var inspectorContent: some View {
@@ -851,6 +1224,14 @@ struct PlayerScreen: View {
         }
     }
 
+    private var canHideControls: Bool {
+        guard !compactInspector, !vm.isLoading, !vm.isResolving, vm.error == nil,
+              vm.playbackError == nil, !vm.offline else { return false }
+        if vm.usesWeb { return true }  // Web providers own their transport controls.
+        guard let p = vm.player else { return false }
+        return !vm.buffering && p.timeControlStatus == .playing
+    }
+
     private var videoSurface: some View {
         ZStack {
             Color.black
@@ -858,33 +1239,79 @@ struct PlayerScreen: View {
                 let episode = current.id
                 WebPlayerView(url: v.url, onProgress: { pos, dur in
                     vm.webProgress(position: pos, duration: dur, sourceID: v.id, episode: episode)
-                }).id("\(episode)-\(v.id)")
+                })
+                .id("\(episode)-\(v.id)")
+                .aspectRatio(16/9, contentMode: .fit)
             } else if let p = vm.player {
-                DesktopAVPlayer(player: p)
+                DesktopAVPlayer(player: p, systemControls: systemControls)
+                if !systemControls {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture(count: 2) { windowState.toggleFullscreen() }
+                        .accessibilityHidden(true)
+                }
             } else if vm.isLoading || vm.isResolving {
-                ProgressView().tint(.white)
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text(vm.isResolving ? "Подключение к источнику…" : "Загрузка серии…")
+                        .font(.subheadline).foregroundStyle(.white)
+                }
             } else if let e = vm.error {
-                VStack(spacing: 16) {
-                    Text(e).foregroundStyle(.white).textSelection(.enabled)
-                    Button("Повторить") { Task { await vm.load(episodeID: current.id, site: networkSite) } }
-                }.padding()
+                failurePanel(e) { retryAttempt += 1 }
+            } else {
+                failurePanel("Нет доступных источников видео.") { retryAttempt += 1 }
+            }
+
+            if let error = vm.playbackError, !vm.usesWeb {
+                failurePanel(error) { vm.retryStream(); windowState.activity() }
+            } else if vm.offline {
+                VStack {
+                    Spacer()
+                    Label("Нет сети. Ожидание подключения…", systemImage: "wifi.slash")
+                        .font(.caption.weight(.medium)).foregroundStyle(.white)
+                        .padding(10).background(.black.opacity(0.85), in: Capsule())
+                        .padding(.bottom, windowState.visible ? 106 : 18)
+                }.allowsHitTesting(false)
+            } else if vm.buffering, vm.player != nil, !vm.usesWeb {
+                ProgressView().tint(.white)
+                    .padding(14).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+                    .allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            if vm.offline {
-                Label("Нет сети. Ожидание подключения…", systemImage: "wifi.slash")
-                    .font(.caption.weight(.medium)).foregroundStyle(.white)
-                    .padding(10).background(.black.opacity(0.75), in: Capsule()).padding(10)
+            if windowState.fullscreen && windowState.visible {
+                fullscreenHeader.padding(.horizontal, 16).padding(.top, 12)
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .bottom) {
-            if let error = vm.playbackError, !vm.usesWeb {
-                Text(error).font(.caption).foregroundStyle(.white).padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.black.opacity(0.75)).textSelection(.enabled)
+            if windowState.visible, !systemControls, !vm.usesWeb, let p = vm.player {
+                AnimeTransportBar(vm: vm, player: p, windowState: windowState, fullscreen: windowState.fullscreen)
+                    .id(ObjectIdentifier(p))
+                    .padding(.horizontal, 14).padding(.bottom, 12)
+                    .transition(.opacity)
             }
         }
-        .aspectRatio(16/9, contentMode: .fit)
+        .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: windowState.visible)
+    }
+
+    private func failurePanel(_ message: String, retry: @escaping () -> Void) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.circle").font(.title2)
+            Text(message).font(.footnote).multilineTextAlignment(.center)
+                .textSelection(.enabled).lineLimit(6)
+            HStack {
+                Button("Повторить") { retry() }
+                Button(windowState.fullscreen ? "Выйти из полного экрана" : "Полный экран") { windowState.toggleFullscreen() }
+                Button("Закрыть") { vm.stop(); dismiss() }
+            }.buttonStyle(.bordered)
+        }
+        .foregroundStyle(.white).tint(.white)
+        .environment(\.colorScheme, .dark)
+        .padding(20)
+        .frame(maxWidth: 470)
+        .background(.black.opacity(0.93), in: RoundedRectangle(cornerRadius: 16))
     }
 
     var body: some View {
@@ -892,12 +1319,14 @@ struct PlayerScreen: View {
             GeometryReader { geo in
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
+                        // This position in the view tree is invariant in both modes.
                         videoSurface
-                        controls
-                        mediaBar
-                        Spacer(minLength: 0)
-                    }.frame(maxWidth: .infinity)
-                    if inspector && geo.size.width >= 900 {
+                        if !windowState.fullscreen {
+                            controls
+                            mediaBar
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if !windowState.fullscreen && inspector && geo.size.width >= 900 {
                         Divider()
                         inspectorContent.frame(width: 300)
                     }
@@ -918,9 +1347,30 @@ struct PlayerScreen: View {
             .background(AppBackground())
             .navigationTitle(current.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(windowState.fullscreen ? .hidden : .visible, for: .windowToolbar)
+        }
+        .background(FullBleedWindow())
+        .background(AnimeWindowProbe(state: windowState).frame(width: 0, height: 0))
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.endTransition() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.endTransition() }
+        }
+        .task {
+            while !Task.isCancelled {
+                windowState.tick(canHide: canHideControls)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
         }
         .macSheet(isPresented: $compactInspector, title: "Серии и комментарии") { inspectorContent }
-        .task(id: current.id) {
+        .task(id: "\(current.id)-\(retryAttempt)") {
             let ep = current
             vm.onWatched = { if let a = anime { HistoryStore.forSite(networkSite).record(anime: a, episode: ep) } }
             vm.onEnd = { go(nextEpisode) }
@@ -932,23 +1382,32 @@ struct PlayerScreen: View {
         }
         .background {
             ZStack {
-                KeyShortcut(.space) {
-                    if let p = vm.player {
-                        if p.timeControlStatus == .paused { p.playImmediately(atRate: Float(vm.speed)) } else { p.pause() }
-                    }
+                KeyShortcut(.space) { windowState.activity(); vm.togglePlayback() }
+                KeyShortcut(.leftArrow) { windowState.activity(); seekPlayer(-10) }
+                KeyShortcut(.rightArrow) { windowState.activity(); seekPlayer(10) }
+                KeyShortcut(.upArrow) {
+                    if let p = vm.player { windowState.activity(); vm.setVolume(Double(p.volume) + 0.05) }
                 }
-                KeyShortcut(.leftArrow) { seekPlayer(-10) }
-                KeyShortcut(.rightArrow) { seekPlayer(10) }
+                KeyShortcut(.downArrow) {
+                    if let p = vm.player { windowState.activity(); vm.setVolume(Double(p.volume) - 0.05) }
+                }
             }
             .disabled(vm.usesWeb || vm.player == nil || compactInspector)
-            KeyCodeShortcut(keyCode: 3, enabled: !compactInspector) { vm.openFullscreen() }
+            KeyCodeShortcut(keyCode: 3, enabled: !compactInspector) { windowState.toggleFullscreen() }
                 .frame(width: 0, height: 0)
-            KeyCodeShortcut(keyCode: 46, enabled: !vm.usesWeb && vm.player != nil && !compactInspector) { vm.toggleMute() }
+            KeyCodeShortcut(keyCode: 4, enabled: !compactInspector) { windowState.activity() }
+                .frame(width: 0, height: 0)
+            KeyCodeShortcut(keyCode: 46, enabled: !vm.usesWeb && vm.player != nil && !compactInspector) { windowState.activity(); vm.toggleMute() }
                 .frame(width: 0, height: 0)
             ZStack {
                 KeyShortcut(.leftArrow, .command) { go(prevEpisode) }
                 KeyShortcut(.rightArrow, .command) { go(nextEpisode) }
-                KeyShortcut(.escape) { if !MacFullscreen.isOn { vm.stop(); dismiss() } else { vm.openFullscreen() } }
+                KeyShortcut(.escape) {
+                    windowState.refreshFullscreen()
+                    if windowState.isTransitioning { windowState.activity(); return }
+                    if windowState.fullscreen { windowState.toggleFullscreen() }
+                    else { vm.stop(); dismiss() }
+                }
             }.disabled(compactInspector)
         }
         .windowTitle("\(animeTitle) · \(current.title)")

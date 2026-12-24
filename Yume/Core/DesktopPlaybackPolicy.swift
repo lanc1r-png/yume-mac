@@ -26,6 +26,23 @@ enum DesktopPlaybackPolicy {
         return value
     }
 
+    /// The caller supplies monotonic elapsed time (not wall-clock time).
+    static func hideControls(elapsed: Double, canHide: Bool, interacting: Bool) -> Bool {
+        canHide && !interacting && elapsed.isFinite && elapsed >= 3
+    }
+
+    static func timelineDuration(_ duration: Double) -> Double? {
+        guard duration.isFinite, duration > 0 else { return nil }
+        return duration
+    }
+
+    static func timeLabel(_ time: Double) -> String {
+        guard validTime(time) else { return "--:--" }
+        let seconds = Int(min(time, Double(Int32.max)))
+        let h = seconds / 3600, m = (seconds / 60) % 60, s = seconds % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+    }
+
     static func webProgress(_ position: Double, duration: Double) -> Bool {
         position.isFinite && position >= 0 && duration.isFinite && duration >= 60 && position <= duration + 2
     }
