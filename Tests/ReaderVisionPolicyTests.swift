@@ -215,22 +215,8 @@ struct ReaderVisionPolicyTests {
         precondition(ReaderVisionPolicy.hit(bubbles,at:CGPoint(x:0.2,y:0.21)) == 0)
         precondition(ReaderVisionPolicy.hit(bubbles,at:CGPoint(x:0.5,y:0.5)) == nil)
         precondition(ReaderVisionPolicy.bubbleFallback(at:CGPoint(x:0.98,y:0.98))!.maxX == 1)
-        // Old settings contain no new optional keys and can be restored.
-        let original=MangaReaderOptions()
-        var dictionary=try JSONSerialization.jsonObject(with:JSONEncoder().encode(original)) as! [String:Any]
-        for k in ["visionTools","visionMagnifier","visionPanels","visionBubbles","visionNavigator"] { dictionary[k]=nil }
-        var prefs=try JSONDecoder().decode(MangaReaderOptions.self,from:JSONSerialization.data(withJSONObject:dictionary))
-        precondition(prefs.hasVisionTools && prefs.magnifierEnabled && prefs.panelsEnabled && prefs.bubblesEnabled && prefs.navigatorEnabled)
-        prefs.visionPanels=false
-        precondition(!prefs.panelsEnabled && prefs.magnifierEnabled && prefs.hasVisionTools)
-        prefs.visionTools=false
-        precondition(!prefs.hasVisionTools && !prefs.bubblesEnabled)
-        prefs.visionTools=true
-        precondition(!prefs.panelsEnabled && prefs.bubblesEnabled)
-        prefs.visionMagnifier=false; prefs.visionBubbles=false; prefs.visionNavigator=false
-        precondition(!prefs.hasVisionTools)
-        let roundTrip=try JSONDecoder().decode(MangaReaderOptions.self,from:JSONEncoder().encode(prefs))
-        precondition(roundTrip == prefs)
+        // Mac uses discrete Reader Vision modes, not the iOS MangaReaderOptions preferences.
+        precondition(ReaderVisionPolicy.manual(from: CGPoint(x: -1, y: -1), to: CGPoint(x: 2, y: 2)) == ReaderVisionPolicy.unit)
         print("Reader Vision policy tests passed")
     }
 }
