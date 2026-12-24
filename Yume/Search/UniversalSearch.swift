@@ -335,7 +335,7 @@ struct UniversalSearchView: View {
                     Text("Поиск в Yume").font(.title2.bold())
                     Spacer()
                     Button("Готово") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
+                        .macDialogCancel { dismiss() }
                 }
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

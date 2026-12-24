@@ -175,32 +175,30 @@ struct NoteSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            MacDialogHeader(title: "Заметка")
             VStack(alignment: .leading, spacing: 10) {
                 Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(4)
                 TextEditor(text: $text)
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
-                    .frame(minHeight: 160)
-                Spacer()
+                    .frame(minHeight: 100, maxHeight: .infinity)
+                    .accessibilityLabel("Текст заметки")
             }
             .padding(14)
-            .background(AppBackground())
-            .navigationTitle("Заметка")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Отмена") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Сохранить") {
-                        onSave(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                        dismiss()
-                    }
-                    .bold()
+            MacDialogFooter {
+                Spacer()
+                Button("Отмена") { dismiss() }.macDialogCancel { dismiss() }
+                Button("Сохранить") {
+                    onSave(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
                 }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .presentationDetents([.medium, .large])
+        .background(AppBackground())
     }
 }
 
@@ -284,10 +282,7 @@ struct BookmarksSheet: View {
             }
             .navigationTitle(titleName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
-            }
-            .macSheet(item: $noteFor) { r in
+            .macSheet(item: $noteFor, size: .editor, showsClose: false) { r in
                 NoteSheet(title: r.title, initial: r.initial, onSave: r.save)
             }
         }
@@ -333,7 +328,15 @@ struct ChapterSearchSheet: View {
 
     var body: some View {
         let hits = search(query)
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Слово или фраза", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Поиск по главе")
+            }
+            .padding(14)
+            Divider()
             List {
                 if query.trimmingCharacters(in: .whitespaces).count < 2 {
                     Text("Введи слово или фразу (от 2 букв).").foregroundStyle(.secondary)
@@ -351,12 +354,6 @@ struct ChapterSearchSheet: View {
                         }
                     }
                 }
-            }
-            .navigationTitle("Поиск по главе")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Слово или фраза")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
             }
         }
     }

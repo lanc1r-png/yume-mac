@@ -225,11 +225,11 @@ struct MacLibraryView: View {
             .onChange(of: store.snapshot.collections) { _, _ in
                 if case .collection(_)? = choice, collection == nil { choice = .all }
             }
-            .sheet(item: $editor) { coll in
-                MacCollectionEditor(collection: coll, titles: all, site: site).frame(minWidth: 540, idealWidth: 680, minHeight: 480, idealHeight: 650)
+            .macSheet(item: $editor, size: .wide, showsClose: false) { coll in
+                MacCollectionEditor(collection: coll, titles: all, site: site)
             }
-            .sheet(item: $personal) { anime in
-                LibraryTitleEditor(anime: anime, site: site).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+            .macSheet(item: $personal, showsClose: false) { anime in
+                LibraryTitleEditor(anime: anime, site: site)
             }
             .alert("Личные теги для выбранных", isPresented: $addTag) {
                 TextField("Теги через запятую", text: $tagText)
@@ -327,7 +327,7 @@ struct MacCollectionEditor: View {
             HStack {
                 Text("Коллекция").font(.title2.bold())
                 Spacer()
-                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Отмена") { dismiss() }.macDialogCancel { dismiss() }
             }.padding(16)
             Divider()
             ScrollView {
@@ -447,7 +447,7 @@ struct LibraryTitleEditor: View {
             }.formStyle(.grouped)
             if let error = store.error { Text(error).foregroundStyle(.orange) }
             HStack {
-                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Отмена") { dismiss() }.macDialogCancel { dismiss() }
                 Spacer()
                 Button("Сохранить") {
                     personal.tags = LibraryCollectionPolicy.normalizedTags(tags)

@@ -55,21 +55,145 @@ struct MacPushed: ViewModifier {
     }
 }
 
-extension View {
-    func macPushed(_ width: CGFloat = Metrics.contentWidth) -> some View { modifier(MacPushed(width: width)) }
+/// Native sheets have no traffic lights by design. Their close action lives
+/// in the content, not in a NavigationStack toolbar that macOS may omit.
+enum MacSheetSize {
+    case compact, editor, standard, wide
 
-    /// Лист с нормальным для Mac размером окна.
-    func macSheet<C: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
-                           @ViewBuilder content: @escaping () -> C) -> some View {
-        sheet(isPresented: isPresented, onDismiss: onDismiss) {
-            content().frame(minWidth: 560, idealWidth: 680, minHeight: 520, idealHeight: 720)
+    var preferred: CGSize {
+        switch self {
+        case .compact: return CGSize(width: 460, height: 260)
+        case .editor: return CGSize(width: 560, height: 360)
+        case .standard: return CGSize(width: 620, height: 660)
+        case .wide: return CGSize(width: 880, height: 660)
         }
     }
 
-    func macSheet<I: Identifiable, C: View>(item: Binding<I?>, onDismiss: (() -> Void)? = nil,
+    @MainActor var fitted: CGSize {
+        let p = preferred
+        let available = (NSApp.keyWindow?.screen ?? NSScreen.main)?.visibleFrame.size ?? p
+        return CGSize(width: min(p.width, max(320, available.width - 80)),
+                      height: min(p.height, max(240, available.height - 100)))
+    }
+}
+
+struct MacDialogHeader: View {
+    let title: String
+    var closeLabel: String = "Закрыть"
+    var onClose: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(title).font(.headline).lineLimit(2)
+                Spacer(minLength: 8)
+                if let onClose {
+                    Button(closeLabel, action: onClose)
+                        .macDialogCancel(action: onClose)
+                        .buttonStyle(.bordered)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            Divider()
+        }
+        .background(.regularMaterial)
+    }
+}
+
+/// Command-W closes only this attached sheet, using the same cancel action
+/// as its visible button. It must not reach the parent player or reader.
+private struct SheetCloseShortcut: NSViewRepresentable {
+    let enabled: Bool
+    let action: () -> Void
+
+    final class Probe: NSView {
+        var enabled = true
+        var action: () -> Void = {}
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window?.isSheet == true else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.window, self.window?.isSheet == true,
+                      event.keyCode == 13,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return event }
+                if self.enabled { self.action() }
+                return nil
+            }
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let p = Probe(); p.enabled = enabled; p.action = action
+        return p
+    }
+    func updateNSView(_ p: Probe, context: Context) { p.enabled = enabled; p.action = action }
+}
+
+extension View {
+    func macDialogCancel(enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        keyboardShortcut(.cancelAction)
+            .background(SheetCloseShortcut(enabled: enabled, action: action).frame(width: 0, height: 0))
+    }
+}
+
+/// A real, permanently visible action row, outside the scrolling editor.
+struct MacDialogFooter<Actions: View>: View {
+    @ViewBuilder var actions: () -> Actions
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 10) { actions() }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+        }
+        .background(.regularMaterial)
+    }
+}
+
+private struct MacSheetChrome<Content: View>: View {
+    let title: String
+    let size: MacSheetSize
+    let showsClose: Bool
+    let closeLabel: String
+    @ViewBuilder var content: () -> Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let fitted = size.fitted
+        VStack(spacing: 0) {
+            if showsClose {
+                MacDialogHeader(title: title, closeLabel: closeLabel, onClose: { dismiss() })
+            }
+            content().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: fitted.width, height: fitted.height)
+    }
+}
+
+extension View {
+    func macPushed(_ width: CGFloat = Metrics.contentWidth) -> some View { modifier(MacPushed(width: width)) }
+
+    func macSheet<C: View>(isPresented: Binding<Bool>, title: String = "Yume",
+                           size: MacSheetSize = .standard, showsClose: Bool = true,
+                           closeLabel: String = "Закрыть", onDismiss: (() -> Void)? = nil,
+                           @ViewBuilder content: @escaping () -> C) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss) {
+            MacSheetChrome(title: title, size: size, showsClose: showsClose, closeLabel: closeLabel, content: content)
+        }
+    }
+
+    func macSheet<I: Identifiable, C: View>(item: Binding<I?>, title: String = "Yume",
+                                            size: MacSheetSize = .standard, showsClose: Bool = true,
+                                            closeLabel: String = "Закрыть", onDismiss: (() -> Void)? = nil,
                                             @ViewBuilder content: @escaping (I) -> C) -> some View {
         sheet(item: item, onDismiss: onDismiss) { i in
-            content(i).frame(minWidth: 560, idealWidth: 680, minHeight: 520, idealHeight: 720)
+            MacSheetChrome(title: title, size: size, showsClose: showsClose, closeLabel: closeLabel) { content(i) }
         }
     }
 }
@@ -85,23 +209,53 @@ struct AdaptiveList<Content: View>: View {
     }
 }
 
-/// Окно без полосы заголовка: содержимое идёт под кнопки окна (читалка манги).
+/// Only used on the main WindowGroup; never modifies attached sheets or
+/// a fullscreen window. Keep actual AppKit titlebar controls, not imitations.
+struct NativeWindowChrome: NSViewRepresentable {
+    @MainActor static func restore(_ window: NSWindow) {
+        guard !window.isSheet, !window.styleMask.contains(.fullScreen) else { return }
+        let required: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        if !window.styleMask.contains(required) { window.styleMask.formUnion(required) }
+        if window.titleVisibility != .visible { window.titleVisibility = .visible }
+        if window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = false }
+        if let toolbar = window.toolbar, !toolbar.isVisible { toolbar.isVisible = true }
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let control = window.standardWindowButton(button), control.isHidden { control.isHidden = false }
+        }
+    }
+
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            refresh()
+        }
+        func refresh() {
+            DispatchQueue.main.async { [weak self] in
+                guard let window = self?.window else { return }
+                NativeWindowChrome.restore(window)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ nsView: Probe, context: Context) { nsView.refresh() }
+}
+
+/// The reader has ordinary native chrome in windowed mode and a clean
+/// fullscreen presentation. Do not extend SwiftUI content under traffic lights.
 struct FullBleedWindow: NSViewRepresentable {
     final class Probe: NSView {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let w = window else { return }
-            DispatchQueue.main.async {
-                w.titlebarAppearsTransparent = true
-                w.titleVisibility = .hidden
-                w.styleMask.insert(.fullSizeContentView)
+            DispatchQueue.main.async { [weak self] in
+                guard let w = self?.window, let host = w.delegate as? HostWindow else { return }
+                host.hideChromeInFullscreen = true
                 w.backgroundColor = .black
-                (w.delegate as? HostWindow)?.hideChromeInFullscreen = true
             }
         }
     }
-    func makeNSView(context: Context) -> NSView { Probe() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ nsView: Probe, context: Context) {}
 }
 
 enum MacFullscreen {

@@ -430,6 +430,18 @@ struct ChapterCommentsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("Глава \(chapter.number)").font(.headline)
+                    Spacer()
+                    CommentSortMenu(vm: vm)
+                    Button { syncPostPage(); showCompose = true } label: {
+                        Label("Написать", systemImage: "square.and.pencil")
+                    }
+                    Button("Закрыть") { dismiss() }.macDialogCancel { dismiss() }
+                }
+                .padding(14)
+                .background(.regularMaterial)
+                Divider()
                 pageBar
                 ScrollView {
                     VStack(spacing: 10) {
@@ -455,17 +467,6 @@ struct ChapterCommentsView: View {
                 }
             }
             .background(AppBackground())
-            .navigationTitle("Глава \(chapter.number)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        CommentSortMenu(vm: vm)
-                        Button { syncPostPage(); showCompose = true } label: { Image(systemName: "square.and.pencil") }
-                    }
-                }
-            }
             .commentSheets(vm, showCompose: $showCompose)
             .task {
                 syncPostPage()
@@ -647,7 +648,7 @@ struct MangaReaderSettings: View {
                             .frame(width: 46, height: 46)
                             .glassShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).macDialogCancel { dismiss() }.accessibilityLabel("Закрыть")
                     Spacer()
                 }
             }
@@ -846,7 +847,7 @@ struct MangaChapterPicker: View {
                         Image(systemName: "xmark").font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.primary).frame(width: 46, height: 46).glassShape(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).macDialogCancel { dismiss() }.accessibilityLabel("Закрыть")
                 }
             }
             .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 10)

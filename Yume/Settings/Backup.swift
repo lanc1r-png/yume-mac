@@ -210,7 +210,7 @@ struct ShareSheet: View {
             HStack(spacing: 12) {
                 ShareLink(item: url) { SwiftUI.Label("Поделиться", systemImage: "square.and.arrow.up") }
                 Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-                Button("Закрыть") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Закрыть") { dismiss() }.macDialogCancel { dismiss() }
             }
         }
         .padding(28)

@@ -378,10 +378,10 @@ struct NovelDetailView: View {
                 reader = ReaderStart(id: resumeIndex)
             }
         }
-        .macSheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
-        .macSheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
-        .sheet(isPresented: $showPersonal) {
-            LibraryTitleEditor(anime: vm.anime, site: librarySite).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+        .macSheet(isPresented: $showComments, showsClose: false) { CommentsView(anime: vm.anime) }
+        .macSheet(isPresented: $showBookmark, title: "В список") { BookmarkSheet(anime: vm.anime) }
+        .macSheet(isPresented: $showPersonal, showsClose: false) {
+            LibraryTitleEditor(anime: vm.anime, site: librarySite)
         }
         .confirmationDialog("Скачать \(estimateIdx.count) гл.?", isPresented: $showEstimate, titleVisibility: .visible) {
             Button("Скачать") { doQueue(estimateIdx) }
@@ -395,7 +395,7 @@ struct NovelDetailView: View {
                 if vm.offline { vm.chapters = [] }
             }
         }
-        .fullScreenCover(item: $reader) { r in
+        .hostWindow(item: $reader, frameName: "reader") { r in
             if isManga {
                 MangaReaderView(novel: vm.anime, chapters: vm.chapters, start: r.id)
             } else {

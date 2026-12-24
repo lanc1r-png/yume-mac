@@ -29,6 +29,14 @@ Existing offline features remain legacy and must not be presented as the complet
 - New regression cases cover ordering, cover/odd pages, existing wide spreads, end card, and decoding old settings. Real two-page appearance, zooming, switching modes and restoring exact position require local Mac QA.
 - Other RC2 follow-ups (window/dialog chrome, manhwa loading, player, home/title layout, full settings redesign) remain open; this is not a verified final release.
 
+## RC2 — native window and dialog controls (stage 01)
+
+- Stop mapping mobile navigation-toolbar hiding into hidden Mac window toolbars on root routes. Main WindowGroup restores actual AppKit close/minimize/zoom controls in windowed mode; no imitation traffic lights.
+- Hosted reader/player/title windows preserve native titlebar spacing, support ordinary fullscreen, and autosave role-specific frames with display-boundary recovery. The reader's custom content no longer occupies the native titlebar.
+- Route app sheets through a shared bounded-size presenter. Native attached sheets intentionally do not get fake traffic lights. Small comment and note editors have fixed title and action bars, pinned Cancel/Send/Save; prevent duplicate sends and closing mid-request. Profile crop/reset/Done, comment sorting/composition, chapter search, diagnostics and profile appearance actions are in actual content, not dependent on a window toolbar.
+- Preserve explicit custom cancellation (including restoring an unsaved novel theme); Escape/Command-W use the visible cancel action on the attached sheet, not the underlying reader or player. System alerts retain their native actions. The fullscreen player behavior itself is a separate RC2 follow-up.
+- Extend the existing isolated startup smoke check to require the three visible native window controls on launch routes. Manual acceptance on the Mac must still check key equivalents, nested sheets, profile crop, comments and window placement after switching displays.
+
 ## Install after the required CI checks succeed
 
 Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.

@@ -197,12 +197,12 @@ struct DetailView: View {
                 openContinue()
             }
         }
-        .macSheet(isPresented: $showComments) { CommentsView(anime: vm.anime) }
-        .macSheet(isPresented: $showBookmark) { BookmarkSheet(anime: vm.anime) }
-        .sheet(isPresented: $showPersonal) {
-            LibraryTitleEditor(anime: vm.anime, site: librarySite).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+        .macSheet(isPresented: $showComments, showsClose: false) { CommentsView(anime: vm.anime) }
+        .macSheet(isPresented: $showBookmark, title: "В список") { BookmarkSheet(anime: vm.anime) }
+        .macSheet(isPresented: $showPersonal, showsClose: false) {
+            LibraryTitleEditor(anime: vm.anime, site: librarySite)
         }
-        .fullScreenCover(item: $selected) { ep in
+        .hostWindow(item: $selected, frameName: "anime-player") { ep in
             PlayerScreen(episode: ep, animeTitle: vm.anime.displayTitle, anime: vm.anime, episodes: vm.episodes)
         }
     }

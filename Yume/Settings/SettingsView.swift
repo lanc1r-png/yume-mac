@@ -628,7 +628,7 @@ struct SettingsView: View {
                 textRow(backupInfo)
             }
         }
-        .macSheet(item: $shareItem) { item in ShareSheet(url: item.url) }
+        .macSheet(item: $shareItem, size: .compact, showsClose: false) { item in ShareSheet(url: item.url) }
     }
 
     private var devBlock: some View {
@@ -709,7 +709,6 @@ struct SettingsView: View {
             }
             .statusBarBlur()
             .background(AppBackground())
-            .toolbar(.hidden, for: .navBar)
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}

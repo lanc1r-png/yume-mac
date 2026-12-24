@@ -1208,8 +1208,8 @@ struct FavoritesView: View {
             .task { await refresh(force: false) }
             .onAppear { applyPending() }
             .onChange(of: favRouter.favoritesRequestID) { _, _ in applyPending() }
-            .sheet(item: $personalEditor) { anime in
-                LibraryTitleEditor(anime: anime, site: site).frame(minWidth: 480, idealWidth: 580, minHeight: 420)
+            .macSheet(item: $personalEditor, showsClose: false) { anime in
+                LibraryTitleEditor(anime: anime, site: site)
             }
             .background(AppBackground())
             .alert("Название папки", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -1223,7 +1223,6 @@ struct FavoritesView: View {
                 Text("Папка «\(renaming?.defaultTitle(book: book) ?? "")» будет называться так. Фильтр и статус не изменятся.")
             }
             .id(namesTick)
-            .toolbar(.hidden, for: .navBar)
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
             .navigationDestination(isPresented: $pushContinue) { continueDestination }

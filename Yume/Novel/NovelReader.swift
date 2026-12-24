@@ -86,7 +86,7 @@ struct NovelReaderSettings: View {
     var body: some View {
         VStack(spacing: 18) {
             HStack(spacing: 12) {
-                Button { dismiss() } label: { roundIcon("xmark") }.buttonStyle(.plain)
+                Button { dismiss() } label: { roundIcon("xmark") }.buttonStyle(.plain).macDialogCancel { dismiss() }.accessibilityLabel("Закрыть настройки")
                 Text("Темы и настройки").font(.headline)
                 Spacer()
             }
@@ -140,7 +140,7 @@ struct NovelReaderSettings: View {
         .presentationDetents([.height(610)])
         .presentationDragIndicator(.hidden)
         .onAppear { lg = lineGap; mg = margin }
-        .macSheet(isPresented: $showCustom) { customize }
+        .macSheet(isPresented: $showCustom, showsClose: false) { customize }
     }
 
     private func roundIcon(_ name: String) -> some View {
@@ -338,7 +338,7 @@ struct NovelReaderSettings: View {
             ZStack {
                 Text("Настройка темы").font(.headline)
                 HStack {
-                    Button { restore(); showCustom = false } label: { roundIcon("xmark") }.buttonStyle(.plain)
+                    Button { restore(); showCustom = false } label: { roundIcon("xmark") }.buttonStyle(.plain).macDialogCancel { restore(); showCustom = false }.accessibilityLabel("Отмена")
                     Spacer()
                     Button { showCustom = false } label: {
                         Image(systemName: "checkmark")
@@ -1056,7 +1056,7 @@ struct NovelReaderView: View {
 
     private var readerSheets: some View {
         readerWindow
-        .macSheet(isPresented: $showReaderSettings) {
+        .macSheet(isPresented: $showReaderSettings, showsClose: false) {
             NovelReaderSettings(fontSize: $fontSize, lineGap: $lineGap, serif: $serif, family: $family,
                                 bold: $bold, theme: $theme, margin: $margin, columnWidth: $columnWidth, justify: $justify,
                                 indent: $indentOn, dim: $dimV, warm: $warmV, mode: $mode, anim: $novelAnim,
@@ -1081,19 +1081,19 @@ struct NovelReaderView: View {
                                     }
                                 })
         }
-        .macSheet(isPresented: $showBookmarks) {
+        .macSheet(isPresented: $showBookmarks, title: "Закладки и заметки") {
             BookmarksSheet(titleKey: readKey, titleName: novel.displayTitle, showHighlights: true,
                            onBookmark: { jumpTo(offset: $0.position, chapterID: $0.chapterID) },
                            onHighlight: { jumpTo(offset: $0.start, chapterID: $0.chapterID) })
         }
-        .macSheet(isPresented: $showSearch) {
+        .macSheet(isPresented: $showSearch, title: "Поиск по главе") {
             ChapterSearchSheet(pages: pages) { p in
                 guard pages.indices.contains(p) else { return }
                 logicalOffset = pages[p].anchor.offset
                 withAnimation { pageIndex = p }
             }
         }
-        .macSheet(item: $noteFor) { r in
+        .macSheet(item: $noteFor, size: .editor, showsClose: false) { r in
             NoteSheet(title: r.title, initial: r.initial, onSave: r.save)
         }
     }

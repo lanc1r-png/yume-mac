@@ -102,7 +102,7 @@ struct TitleActionsRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: anime.id) { await vm.load(anime) }
-        .macSheet(isPresented: $showSheet) {
+        .macSheet(isPresented: $showSheet, title: "Связанное и похожее", size: .wide, closeLabel: "Готово") {
             SimilarSheet(related: vm.related, similar: vm.similar, adapt: vm.adapt, start: startTab) { a, isAdapt in
                 showSheet = false
                 if isAdapt {
@@ -231,9 +231,6 @@ struct SimilarSheet: View {
             .background(AppBackground())
             .navigationTitle(all.count == 1 ? all[0].title : "Связанное и похожее")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button("Готово") { dismiss() } }
-            }
         }
         .onAppear { tab = min(start, max(all.count - 1, 0)) }
         .presentationDetents([.medium, .large])

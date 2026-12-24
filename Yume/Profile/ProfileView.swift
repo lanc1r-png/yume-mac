@@ -944,9 +944,9 @@ struct ProfileView: View {
             .coordinateSpace(name: "profileScroll")
             .ignoresSafeArea(edges: auth.user != nil ? .top : [])
             .background(AppBackground())
-            .fullScreenCover(item: $viewer) { ProfileImageViewer(item: $0) }
-            .macSheet(isPresented: $showLook) { NavigationStack { ProfileAppearanceView() } }
-            .macSheet(item: $styleFolder) { f in FolderStyleSheet(folder: f) }
+            .hostWindow(item: $viewer, frameName: "profile-image") { ProfileImageViewer(item: $0) }
+            .macSheet(isPresented: $showLook, title: "Шапка и аватарка", closeLabel: "Готово") { ProfileAppearanceView() }
+            .macSheet(item: $styleFolder, title: "Оформление папки", size: .standard, closeLabel: "Готово") { f in FolderStyleSheet(folder: f) }
             .toolbarBackground(.hidden, for: .navBar)
             // в профиле своя панель кнопок (нейтральное стекло), системная скрыта
             .toolbar(auth.user != nil ? .hidden : .visible, for: .navBar)
@@ -960,7 +960,7 @@ struct ProfileView: View {
             }
             .navigationDestination(for: Anime.self) { DetailView(anime: $0).macPushed() }
             .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
-            .macSheet(isPresented: $showLogin) { LoginSheet() }
+            .macSheet(isPresented: $showLogin, title: "Вход через сайт", size: .wide) { LoginSheet() }
             .task(id: auth.user?.id) {
                 if let u = auth.user, let t = auth.token {
                     if !friendsVM.loaded { Task { await friendsVM.load(userID: u.id, token: t) } }

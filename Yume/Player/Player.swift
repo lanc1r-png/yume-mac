@@ -919,7 +919,7 @@ struct PlayerScreen: View {
             .navigationTitle(current.title)
             .navigationBarTitleDisplayMode(.inline)
         }
-        .macSheet(isPresented: $compactInspector) { inspectorContent }
+        .macSheet(isPresented: $compactInspector, title: "Серии и комментарии") { inspectorContent }
         .task(id: current.id) {
             let ep = current
             vm.onWatched = { if let a = anime { HistoryStore.forSite(networkSite).record(anime: a, episode: ep) } }

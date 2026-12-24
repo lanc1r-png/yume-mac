@@ -895,7 +895,7 @@ struct MangaReaderView: View {
 
     private var readerSheets: some View {
         readerLifecycle
-        .macSheet(isPresented: $showSettings) {
+        .macSheet(isPresented: $showSettings, showsClose: false) {
             MangaReaderSettings(mode: readingModeBinding, own: ownBinding,
                                 spreadRTL: spreadBinding(\.spreadRTL, $spreadRTL),
                                 spreadGap: spreadBinding(\.spreadGap, $spreadGap),
@@ -905,12 +905,12 @@ struct MangaReaderView: View {
                                 dim: bind(\.dim, $gDim), warm: bind(\.warm, $gWarm), gray: bind(\.gray, $gGray), showCounter: $showCounter,
                                 detected: autoVertical ? "лента" : "страницы")
         }
-        .macSheet(isPresented: $showChapters) {
+        .macSheet(isPresented: $showChapters, showsClose: false) {
             MangaChapterPicker(chapters: chapters, current: index, readKey: readKey) { i in
                 selectChapter(i)
             }
         }
-        .macSheet(isPresented: $showComments) {
+        .macSheet(isPresented: $showComments, showsClose: false) {
             if let c = chapter {
                 ChapterCommentsView(novel: novel, chapter: c,
                                     page: min(shown + 1, max(pages.count, 1)), pageCount: pages.count,

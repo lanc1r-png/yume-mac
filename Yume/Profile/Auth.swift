@@ -201,9 +201,6 @@ struct LoginSheet: View {
             .background(AppBackground())
             .navigationTitle("Вход через сайт")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
-            }
         }
     }
 }
@@ -390,7 +387,6 @@ struct BookmarkSheet: View {
             .background(AppBackground())
             .navigationTitle("В список")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } } }
             .task { await loadFolders() }
         }
     }
