@@ -51,7 +51,6 @@ enum SettingsTint {
 struct SettingsView: View {
     @State private var imageCacheBytes = 0
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
-    @AppStorage("set.autoNative") private var autoNative = true
     @AppStorage("set.resume") private var resume = true
     @AppStorage("set.autoNext") private var autoNext = true
     @AppStorage("set.kodikDirect") private var kodikDirect = true
@@ -455,9 +454,8 @@ struct SettingsView: View {
     private var playbackBlock: some View {
         section("Воспроизведение", tint: SettingsTint.playback,
                 footer: "Kodik открывается в веб-плеере: выбери качество и нажми «на весь экран» — включится родной плеер iOS.") {
-            toggleRow("play.rectangle.fill", "Родной плеер", "на весь экран", $autoNative)
             rowDivider
-            toggleRow("bolt.fill", "Kodik без веб-плеера", "сразу родной плеер", $kodikDirect)
+            toggleRow("bolt.fill", "Kodik без веб-плеера", "при доступном прямом потоке", $kodikDirect)
             rowDivider
             toggleRow("gobackward", "С места остановки", "продолжать серию, где закончил", $resume)
             rowDivider

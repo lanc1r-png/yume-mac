@@ -768,6 +768,7 @@ struct MangaReaderView: View {
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
         .onDisappear {
             persistPos()
+            ReadPosStore.shared.flush()
             UIApplication.shared.isIdleTimerDisabled = false
             preloadTask?.cancel()
             cancelPageExport()
@@ -917,7 +918,7 @@ private struct DesktopPageFrames: PreferenceKey {
 }
 
 /// Native perspective transition, without UIKit's page-curl renderer.
-private struct DesktopBookLeaf: ViewModifier, Animatable {
+struct DesktopBookLeaf: ViewModifier, Animatable {
     var angle: Double
     var animatableData: Double {
         get { angle }

@@ -265,8 +265,8 @@ enum NovelService {
         [URLQueryItem(name: "number", value: c.number), URLQueryItem(name: "volume", value: c.volume)]
     }
 
-    static func content(slug: String, chapter c: NovelChapter) async throws -> [ReaderBlock] {
-        let data = try await AnimelibAPI.shared.rawData(chapterPath(slug: slug), query: chapterQuery(c))
+    static func content(slug: String, chapter c: NovelChapter, site: LibSite = LibSite.current) async throws -> [ReaderBlock] {
+        let data = try await AnimelibAPI.shared.rawData(chapterPath(slug: slug), query: chapterQuery(c), site: site)
         guard let root = J.obj(data) as? [String: Any],
               let d = root["data"] as? [String: Any] else { throw APIError.badURL }
         let att = (d["attachments"] as? [[String: Any]]) ?? []
@@ -338,6 +338,7 @@ struct ReadPos: Codable {
     var t: Int      // когда, секунды
     var n: Int? = nil   // манга: всего страниц в главе
     var mangaPageID: String? = nil // ID/путь исходной страницы; старые записи читаются без него
+    var novelBlockID: Int? = nil // стабильная привязка для иллюстраций и прокрутки
 }
 
 @MainActor
@@ -366,11 +367,17 @@ final class ReadPosStore {
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled, let self else { return }
-            if let d = try? JSONEncoder().encode(self.items) { UserDefaults.standard.set(d, forKey: self.key) }
+            self.flush()
         }
     }
 
+    func flush() {
+        saveTask?.cancel(); saveTask = nil
+        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+    }
+
     func clear() {
+        saveTask?.cancel(); saveTask = nil
         items = [:]
         UserDefaults.standard.removeObject(forKey: key)
     }

@@ -17,11 +17,20 @@ import AppKit
 // MARK: - Ранобэ: постраничное чтение
 enum NovelPage: Identifiable {
     case text(Int, NSAttributedString)
-    case image(Int, URL)
+    case image(Int, URL, Int, Int)
 
     var id: Int {
         switch self {
-        case .text(let i, _), .image(let i, _): return i
+        case .text(let i, _), .image(let i, _, _, _): return i
+        }
+    }
+    var anchor: NovelPageAnchor {
+        switch self {
+        case .text(_, let text):
+            let offset = text.length > 0 ? (text.attribute(.heheBase, at: 0, effectiveRange: nil) as? Int ?? 0) : 0
+            return NovelPageAnchor(offset: offset, length: text.length, imageBlockID: nil)
+        case .image(_, _, let blockID, let offset):
+            return NovelPageAnchor(offset: offset, length: 0, imageBlockID: blockID)
         }
     }
 }
@@ -38,6 +47,21 @@ enum NovelPaginator {
         return UIFont(descriptor: d, size: size) ?? UIFont.systemFont(ofSize: size)
     }
 
+    static func anchors(blocks: [ReaderBlock], title: String) -> [NovelSourceAnchor] {
+        var offset = (title + "\n").utf16.count
+        return blocks.map { block in
+            let length: Int
+            switch block {
+            case .paragraph(_, let t), .heading(_, let t), .quote(_, let t): length = t.utf16.count + 1
+            case .rich(_, let text): length = String(text.characters).utf16.count + 1
+            case .rule: length = "* * *\n".utf16.count
+            case .image: length = 0
+            }
+            defer { offset += length }
+            return NovelSourceAnchor(blockID: block.id, offset: offset, length: length)
+        }
+    }
+
     static func split(_ text: NSAttributedString, size: CGSize) -> [NSRange] {
         let storage = NSTextStorage(attributedString: text)
         let lm = NSLayoutManager()
@@ -46,6 +70,7 @@ enum NovelPaginator {
         var ranges: [NSRange] = []
         var loc = 0
         while loc < text.length && ranges.count < 3000 {
+            if Task.isCancelled { return [] }
             let tc = NSTextContainer(size: size)
             tc.lineFragmentPadding = 0
             lm.addTextContainer(tc)
@@ -110,6 +135,7 @@ enum NovelPaginator {
         let body = font(fontSize, serif: serif)
         add(title + "\n", font(fontSize + 6, serif: serif, bold: true), style(spacing: fontSize))
         for b in blocks {
+            if Task.isCancelled { return [] }
             switch b {
             case .paragraph(_, let t):
                 add(t + "\n", body, style(spacing: fontSize * 0.6, align: bodyAlign, first: firstIndent))
@@ -131,9 +157,9 @@ enum NovelPaginator {
                     style(spacing: fontSize * 0.6, indent: 14))
             case .rule:
                 add("* * *\n", body, style(spacing: fontSize * 0.6, align: .center))
-            case .image(_, let u):
+            case .image(let blockID, let u):
                 flush()
-                pages.append(.image(pages.count, u))
+                pages.append(.image(pages.count, u, blockID, globalBase))
             }
         }
         flush()
@@ -171,69 +197,54 @@ extension NovelPage {
     }
 }
 
-final class PageTextUIView: NSView {
-    var text = NSAttributedString() {
-        didSet { needsDisplay = true }
-    }
-    /// Долгое нажатие: диапазон абзаца внутри страницы и его текст.
-    var onLongPress: ((NSRange, String) -> Void)?
+/// Native selectable, non-editable TextKit view.
+final class PageTextUIView: NSTextView {
+    var onSelection: ((NSRange, String) -> Void)?
 
-    override var isFlipped: Bool { true }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        let g = NSPressGestureRecognizer(target: self, action: #selector(handleLong(_:)))
-        g.minimumPressDuration = 0.5
-        addGestureRecognizer(g)
-    }
-
-    @objc private func handleLong(_ g: NSPressGestureRecognizer) {
-        guard g.state == .began, let cb = onLongPress, text.length > 0 else { return }
-        let storage = NSTextStorage(attributedString: text)
-        let lm = NSLayoutManager()
-        storage.addLayoutManager(lm)
-        let tc = NSTextContainer(size: CGSize(width: bounds.width, height: 100_000))
-        tc.lineFragmentPadding = 0
-        lm.addTextContainer(tc)
-        lm.ensureLayout(for: tc)
-        let idx = lm.characterIndex(for: g.location(in: self), in: tc, fractionOfDistanceBetweenInsertionPoints: nil)
-        let ns = text.string as NSString
-        guard idx < ns.length else { return }
-        var r = ns.paragraphRange(for: NSRange(location: idx, length: 0))
-        while r.length > 0, ns.character(at: NSMaxRange(r) - 1) == 10 { r.length -= 1 }
-        guard r.length > 0 else { return }
-        cb(r, ns.substring(with: r))
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let range = selectedRange()
+        if range.length > 0 && NSMaxRange(range) <= (string as NSString).length {
+            menu.addItem(NSMenuItem.separator())
+            let item = NSMenuItem(title: "Выделить / добавить заметку…",
+                                  action: #selector(useSelection), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        return menu
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let storage = NSTextStorage(attributedString: text)
-        let lm = NSLayoutManager()
-        storage.addLayoutManager(lm)
-        let tc = NSTextContainer(size: CGSize(width: bounds.width, height: 100_000))
-        tc.lineFragmentPadding = 0
-        lm.addTextContainer(tc)
-        let r = lm.glyphRange(for: tc)
-        lm.drawBackground(forGlyphRange: r, at: .zero)
-        lm.drawGlyphs(forGlyphRange: r, at: .zero)
+    @objc private func useSelection() {
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return }
+        onSelection?(range, (string as NSString).substring(with: range))
     }
 }
 
-struct PageText: UIViewRepresentable {
+struct PageText: NSViewRepresentable {
     let text: NSAttributedString
     var onLongPress: ((NSRange, String) -> Void)? = nil
 
-    func makeUIView(context: Context) -> PageTextUIView {
+    func makeNSView(context: Context) -> PageTextUIView {
         let v = PageTextUIView(frame: .zero)
-        v.text = text
-        v.onLongPress = onLongPress
+        v.isEditable = false; v.isSelectable = true; v.isRichText = true
+        v.drawsBackground = false
+        v.textContainerInset = .zero
+        v.textContainer?.lineFragmentPadding = 0
+        v.textContainer?.widthTracksTextView = true
+        v.textContainer?.heightTracksTextView = false
+        v.isHorizontallyResizable = false
+        v.isVerticallyResizable = false
+        v.textStorage?.setAttributedString(text)
+        v.onSelection = onLongPress
         return v
     }
 
-    func updateUIView(_ v: PageTextUIView, context: Context) {
-        v.onLongPress = onLongPress
-        if !v.text.isEqual(to: text) { v.text = text }
+    func updateNSView(_ v: PageTextUIView, context: Context) {
+        v.onSelection = onLongPress
+        if !v.attributedString().isEqual(to: text) {
+            v.textStorage?.setAttributedString(text)
+        }
     }
 }
 
@@ -262,7 +273,7 @@ struct NovelPageCard: View {
                             let base = (t.attribute(.heheBase, at: 0, effectiveRange: nil) as? Int) ?? 0
                             onLongPress?(NSRange(location: base + local.location, length: local.length), str)
                         })
-                    case .image(_, let u):
+                    case .image(_, let u, _, _):
                         FitImage(url: u)
                     }
                 }
