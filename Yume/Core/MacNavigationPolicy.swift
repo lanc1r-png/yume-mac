@@ -124,3 +124,59 @@ struct DesktopHomeLayout {
         return min(max(index, 0), count - 1) + 1
     }
 }
+
+/// Desktop preferences are available independently of the currently selected
+/// content platform. Search navigates to matching categories, not hidden rows.
+enum DesktopSettingsSection: String, CaseIterable, Identifiable {
+    case general, appearance, manga, novel, playback, downloads, account, backup, advanced
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return "Основные"
+        case .appearance: return "Оформление"
+        case .manga: return "Манга и манхва"
+        case .novel: return "Ранобэ"
+        case .playback: return "Аниме-плеер"
+        case .downloads: return "Загрузки"
+        case .account: return "Аккаунт и профиль"
+        case .backup: return "Данные и копии"
+        case .advanced: return "Дополнительно"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .appearance: return "paintpalette"
+        case .manga: return "book.pages"
+        case .novel: return "text.book.closed"
+        case .playback: return "play.rectangle"
+        case .downloads: return "arrow.down.circle"
+        case .account: return "person.crop.circle"
+        case .backup: return "externaldrive"
+        case .advanced: return "wrench.and.screwdriver"
+        }
+    }
+    private var keywords: String {
+        switch self {
+        case .general: return "платформа экран сон отклик 18+ haptics"
+        case .appearance: return "тема цвет акцент темная светлая"
+        case .manga: return "читалка разворот переплет переплёт зазор лента ширина масштаб сканы качество авто листание страницы"
+        case .novel: return "читалка текст шрифт размер колонка интервал тема поля"
+        case .playback: return "fullscreen полноэкранный экран видео плеер avkit kodik управление таймер скрытие серия озвучка"
+        case .downloads: return "скачанное офлайн offline диск место лимит wifi"
+        case .account: return "аватар шапка вход выход статистика активность"
+        case .backup: return "кэш cache резервная копия бэкап импорт экспорт сброс история избранное"
+        case .advanced: return "сеть запросы диагностика разработчик лог журнал api версия"
+        }
+    }
+    static func matching(_ raw: String) -> [Self] {
+        let terms = raw.split(whereSeparator: \.isWhitespace)
+        return allCases.filter { section in
+            let haystack = section.title + " " + section.keywords
+            return terms.allSatisfy {
+                haystack.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        }
+    }
+    static func usesSidebar(width: Double) -> Bool { width.isFinite && width >= 760 }
+}

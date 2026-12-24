@@ -24,7 +24,7 @@ struct YumeApp: App {
 
         SwiftUI.Settings {
             SettingsView()
-                .frame(minWidth: 560, idealWidth: 680, minHeight: 480, idealHeight: 720)
+                .frame(minWidth: 560, idealWidth: 940, minHeight: 480, idealHeight: 680)
                 .macAppearance()
         }
     }

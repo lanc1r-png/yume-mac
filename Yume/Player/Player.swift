@@ -114,15 +114,65 @@ private final class AnimeWindowState: ObservableObject {
     private var scrubbing = false
     private var lastToggle: Double = -10
     private var transitionUntil: Double = -10
+    private var transitionTarget: Bool?
+    private struct ChromeSnapshot {
+        let fullSize: Bool
+        let title: NSWindow.TitleVisibility
+        let transparent: Bool
+        let toolbarVisible: Bool?
+        let buttons: [(NSWindow.ButtonType, Bool)]
+    }
+    private var chrome: ChromeSnapshot?
     var isTransitioning: Bool { ProcessInfo.processInfo.systemUptime < transitionUntil }
 
     func attach(_ window: NSWindow) {
+        if let old = self.window, old !== window { restoreChrome(old) }
         self.window = window
+        if let host = window.delegate as? HostWindow { host.hideChromeInFullscreen = true }
+        window.backgroundColor = .black
         refreshFullscreen()
     }
 
     func detach(_ window: NSWindow) {
-        if self.window === window { self.window = nil }
+        if self.window === window {
+            if !window.styleMask.contains(.fullScreen) { restoreChrome(window) }
+            chrome = nil
+            transitionTarget = nil
+            self.window = nil
+        }
+    }
+
+    private func captureChrome(_ window: NSWindow) {
+        guard chrome == nil else { return }
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        chrome = ChromeSnapshot(fullSize: window.styleMask.contains(.fullSizeContentView),
+            title: window.titleVisibility, transparent: window.titlebarAppearsTransparent,
+            toolbarVisible: window.toolbar?.isVisible,
+            buttons: types.compactMap { type in
+                window.standardWindowButton(type).map { (type, $0.isHidden) }
+            })
+    }
+
+    private func hideChrome(_ window: NSWindow) {
+        captureChrome(window)
+        if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+        if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
+        if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+        if let toolbar = window.toolbar, toolbar.isVisible { toolbar.isVisible = false }
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            if let control = window.standardWindowButton(button), !control.isHidden { control.isHidden = true }
+        }
+    }
+
+    private func restoreChrome(_ window: NSWindow) {
+        guard let saved = chrome else { return }
+        chrome = nil
+        if saved.fullSize { window.styleMask.insert(.fullSizeContentView) }
+        else { window.styleMask.remove(.fullSizeContentView) }
+        window.titleVisibility = saved.title
+        window.titlebarAppearsTransparent = saved.transparent
+        if let visible = saved.toolbarVisible { window.toolbar?.isVisible = visible }
+        for (type, hidden) in saved.buttons { window.standardWindowButton(type)?.isHidden = hidden }
     }
 
     func activity() {
@@ -150,26 +200,41 @@ private final class AnimeWindowState: ObservableObject {
         activity()
     }
 
-    func beginTransition() {
-        transitionUntil = ProcessInfo.processInfo.systemUptime + 2
+    func beginTransition(entering: Bool) {
+        transitionUntil = ProcessInfo.processInfo.systemUptime + 4
+        transitionTarget = entering
+        if let window {
+            captureChrome(window)
+            applyLayout(DesktopPlaybackPolicy.videoOnly(actualFullscreen: window.styleMask.contains(.fullScreen),
+                                                       transitionTarget: transitionTarget))
+        }
         activity()
     }
 
     func endTransition() {
         transitionUntil = -10
+        transitionTarget = nil
         refreshFullscreen()
         activity()
     }
 
-    func refreshFullscreen() {
-        guard let window else { return }
-        let actual = window.styleMask.contains(.fullScreen)
-        if fullscreen != actual {
-            fullscreen = actual
+    private func applyLayout(_ videoOnly: Bool) {
+        if fullscreen != videoOnly {
+            fullscreen = videoOnly
             hovering.removeAll()
             scrubbing = false
             activity()
         }
+    }
+
+    func refreshFullscreen() {
+        guard let window else { return }
+        if isTransitioning { return }
+        transitionTarget = nil
+        let actual = window.styleMask.contains(.fullScreen)
+        if actual { hideChrome(window) }
+        else { restoreChrome(window) }
+        applyLayout(actual)
     }
 
     func toggleFullscreen() {
@@ -177,16 +242,18 @@ private final class AnimeWindowState: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastToggle >= 0.8 else { return }
         lastToggle = now
-        beginTransition()
+        // AppKit's willEnter/willExit notifications own the actual chrome change.
+        transitionUntil = now + 4
+        activity()
         window.toggleFullScreen(nil)
     }
 
-    func tick(canHide: Bool) {
+    func tick(canHide: Bool, delay: Double) {
         refreshFullscreen()
         if !canHide || isTransitioning { activity(); return }
         if visible && DesktopPlaybackPolicy.hideControls(elapsed: ProcessInfo.processInfo.systemUptime - lastActivity,
                                                         canHide: canHide,
-                                                        interacting: scrubbing || !hovering.isEmpty) {
+                                                        interacting: scrubbing || !hovering.isEmpty, delay: delay) {
             visible = false
         }
     }
@@ -958,6 +1025,7 @@ struct PlayerScreen: View {
     @State private var compactInspector = false
     @State private var retryAttempt = 0
     @AppStorage("anime.player.systemControls") private var systemControls = false
+    @AppStorage("anime.player.hideDelay") private var controlsDelay = 3.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var windowState = AnimeWindowState()
     @StateObject private var vm = PlayerViewModel()
@@ -1147,33 +1215,56 @@ struct PlayerScreen: View {
         .accessibilityLabel(windowState.fullscreen ? "Выйти из полного экрана" : "На весь экран")
     }
 
-    private var mediaBar: some View {
+    private func mediaBar(wide: Bool) -> some View {
         HStack(spacing: 12) {
+            Button("Закрыть") { vm.stop(); dismiss() }
+                .buttonStyle(.bordered)
             if vm.usesWeb {
                 Text("Веб-плеер").font(.caption).foregroundStyle(.secondary)
             } else if vm.buffering {
                 Text("Буферизация…").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            Button {
+                if wide { inspector.toggle() }
+                else { compactInspector = true }
+            } label: { Image(systemName: "sidebar.right") }
+                .buttonStyle(.bordered)
+                .help("Серии и комментарии")
+                .accessibilityLabel("Серии и комментарии")
             playerOptions
             fullscreenButton
         }
         .padding(.horizontal, 14).padding(.bottom, 6)
     }
 
-    private var fullscreenHeader: some View {
-        HStack(spacing: 8) {
-            fullscreenButton
-            VStack(alignment: .leading, spacing: 2) {
-                Text(animeTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(current.title).font(.caption).foregroundStyle(.white.opacity(0.78)).lineLimit(1)
+    private var fullscreenTools: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Button("Предыдущая серия") { go(prevEpisode) }.disabled(prevEpisode == nil)
+                Button("Следующая серия") { go(nextEpisode) }.disabled(nextEpisode == nil)
+                Divider()
+                ForEach(vm.variants) { variant in
+                    Button { vm.select(variant); windowState.activity() } label: {
+                        if variant.id == vm.current?.id { Label(variant.title, systemImage: "checkmark") }
+                        else { Text(variant.title) }
+                    }
+                }
+                if vm.qualities.count > 1 {
+                    Divider()
+                    ForEach(vm.qualities) { quality in
+                        Button { vm.pickQuality(quality); windowState.activity() } label: {
+                            if quality.id == vm.currentQuality { Label(quality.title, systemImage: "checkmark") }
+                            else { Text(quality.title) }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "list.bullet").frame(width: 34, height: 34)
             }
-            .frame(maxWidth: 260, alignment: .leading)
-            Spacer(minLength: 4)
-            arrow("chevron.left", prevEpisode)
-            sourcePicker.frame(maxWidth: 240)
-            qualityPicker
-            arrow("chevron.right", nextEpisode)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Серии, озвучка и качество")
             Button { compactInspector = true; windowState.activity() } label: {
                 Image(systemName: "sidebar.right").frame(width: 34, height: 34)
             }
@@ -1181,13 +1272,13 @@ struct PlayerScreen: View {
             .help("Серии и комментарии")
             .accessibilityLabel("Серии и комментарии")
             playerOptions
+            fullscreenButton
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(6)
         .foregroundStyle(.white)
         .tint(.white)
         .environment(\.colorScheme, .dark)
-        .background(Color(red: 0.075, green: 0.075, blue: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 16))
-        .frame(maxWidth: 900)
+        .background(.black.opacity(0.82), in: Capsule())
         .onHover { windowState.hover("header", $0) }
         .onDisappear { windowState.forget("header") }
     }
@@ -1278,9 +1369,9 @@ struct PlayerScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
+        .overlay(alignment: .topTrailing) {
             if windowState.fullscreen && windowState.visible {
-                fullscreenHeader.padding(.horizontal, 16).padding(.top, 12)
+                fullscreenTools.padding(.horizontal, 16).padding(.top, 12)
                     .transition(.opacity)
             }
         }
@@ -1315,47 +1406,35 @@ struct PlayerScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
-            GeometryReader { geo in
+        GeometryReader { geo in
+            VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        // This position in the view tree is invariant in both modes.
+                        // Same video in both modes. No NavigationStack/toolbar
+                        // reserves titlebar space above the fullscreen surface.
                         videoSurface
                         if !windowState.fullscreen {
                             controls
-                            mediaBar
+                            mediaBar(wide: geo.size.width >= 900)
                         }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if !windowState.fullscreen && inspector && geo.size.width >= 900 {
                         Divider()
                         inspectorContent.frame(width: 300)
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Закрыть") { vm.stop(); dismiss() }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            if geo.size.width >= 900 { inspector.toggle() }
-                            else { compactInspector = true }
-                        } label: { Image(systemName: "sidebar.right") }
-                        .help("Серии и комментарии")
-                    }
-                }
             }
-            .background(AppBackground())
-            .navigationTitle(current.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(windowState.fullscreen ? .hidden : .visible, for: .windowToolbar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(FullBleedWindow())
+        .background(windowState.fullscreen ? Color.black : Theme.card)
+        .ignoresSafeArea(.container, edges: windowState.fullscreen ? .all : [])
         .background(AnimeWindowProbe(state: windowState).frame(width: 0, height: 0))
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { note in
-            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition() }
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition(entering: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { note in
-            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition() }
+            if let window = note.object as? NSWindow, window === windowState.window { windowState.beginTransition(entering: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             if let window = note.object as? NSWindow, window === windowState.window { windowState.endTransition() }
@@ -1365,7 +1444,7 @@ struct PlayerScreen: View {
         }
         .task {
             while !Task.isCancelled {
-                windowState.tick(canHide: canHideControls)
+                windowState.tick(canHide: canHideControls, delay: controlsDelay)
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }

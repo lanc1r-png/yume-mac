@@ -24,6 +24,14 @@ import Foundation
         precondition(DesktopPlaybackPolicy.timeLabel(65) == "01:05")
         precondition(DesktopPlaybackPolicy.timeLabel(3661) == "1:01:01")
         precondition(DesktopPlaybackPolicy.timeLabel(.nan) == "--:--")
+        precondition(DesktopPlaybackPolicy.hideControls(elapsed: 5, canHide: true, interacting: false, delay: 5))
+        precondition(!DesktopPlaybackPolicy.hideControls(elapsed: 4.99, canHide: true, interacting: false, delay: 5))
+        precondition(!DesktopPlaybackPolicy.hideControls(elapsed: 100, canHide: true, interacting: false, delay: 0))
+        precondition(!DesktopPlaybackPolicy.videoOnly(actualFullscreen: false, transitionTarget: nil))
+        precondition(DesktopPlaybackPolicy.videoOnly(actualFullscreen: false, transitionTarget: true))
+        precondition(DesktopPlaybackPolicy.videoOnly(actualFullscreen: true, transitionTarget: nil))
+        precondition(DesktopPlaybackPolicy.videoOnly(actualFullscreen: true, transitionTarget: false))
+        precondition(DesktopPlaybackPolicy.videoOnly(actualFullscreen: false, transitionTarget: false))
         print("Desktop playback tests passed")
     }
 }

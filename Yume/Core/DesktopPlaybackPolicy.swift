@@ -27,8 +27,15 @@ enum DesktopPlaybackPolicy {
     }
 
     /// The caller supplies monotonic elapsed time (not wall-clock time).
-    static func hideControls(elapsed: Double, canHide: Bool, interacting: Bool) -> Bool {
-        canHide && !interacting && elapsed.isFinite && elapsed >= 3
+    static func hideControls(elapsed: Double, canHide: Bool, interacting: Bool, delay: Double = 3) -> Bool {
+        let timeout = delay.isFinite ? min(max(delay, 1), 15) : 3
+        return delay != 0 && canHide && !interacting && elapsed.isFinite && elapsed >= timeout
+    }
+
+    /// During entry use the video-only layout immediately; during exit keep it
+    /// until AppKit completes the transition, then restore windowed controls.
+    static func videoOnly(actualFullscreen: Bool, transitionTarget: Bool?) -> Bool {
+        actualFullscreen || transitionTarget != nil
     }
 
     static func timelineDuration(_ duration: Double) -> Double? {

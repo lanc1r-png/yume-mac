@@ -19,7 +19,7 @@ enum BackupManager {
     // Root may autosave in a background task while settings imports a backup.
     private static let lock = NSRecursiveLock()
     private static let prefixes = ["favorites", "history", "progress", "read", "search.", "set.",
-                                   "accent.", "reader.", "manga.", "novel.", "off.",
+                                   "accent.", "reader.", "manga.", "novel.", "off.", "anime.player.",
                                    "activity", "bookmarks", "highlights", "favmeta", "fav.", "friends", "profile.", "quick."]
 
     private static func allowed(_ key: String) -> Bool {

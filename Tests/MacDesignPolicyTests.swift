@@ -63,6 +63,14 @@ struct MacDesignPolicyTests {
         precondition(DesktopHomeLayout.displayPage(index: 21, count: 21) == 21)
         precondition(DesktopHomeLayout.displayPage(index: -1, count: 21) == 1)
         precondition(DesktopHomeLayout.displayPage(index: 0, count: 0) == nil)
+        precondition(DesktopSettingsSection.matching("").count == DesktopSettingsSection.allCases.count)
+        precondition(DesktopSettingsSection.matching("МАНХВА") == [.manga])
+        precondition(DesktopSettingsSection.matching("полноэкранный плеер") == [.playback])
+        precondition(DesktopSettingsSection.matching("шрифт колонка") == [.novel])
+        precondition(DesktopSettingsSection.matching("несуществующий раздел").isEmpty)
+        precondition(!DesktopSettingsSection.usesSidebar(width: 559))
+        precondition(DesktopSettingsSection.usesSidebar(width: 960))
+        precondition(!DesktopSettingsSection.usesSidebar(width: .nan))
         print("Mac design policy tests passed")
     }
 }

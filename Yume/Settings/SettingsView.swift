@@ -28,10 +28,10 @@ struct SettingsIcon: View {
     @Environment(\.sectionTint) private var tint
     var body: some View {
         Image(systemName: name)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: 24, height: 24)
+            .accessibilityHidden(true)
     }
 }
 
@@ -49,6 +49,8 @@ enum SettingsTint {
 }
 
 struct SettingsView: View {
+    @State private var selectedSection: DesktopSettingsSection = .general
+    @State private var sectionQuery = ""
     @State private var imageCacheBytes = 0
     @AppStorage("accent.hex") private var accentHex = Theme.defaultAccentHex
     @AppStorage("set.resume") private var resume = true
@@ -65,6 +67,25 @@ struct SettingsView: View {
     @AppStorage("manga.spread.rtl") private var mangaSpreadRTL = true
     @AppStorage("manga.spread.cover") private var mangaSpreadCover = false
     @AppStorage("manga.spread.binding") private var mangaBookBinding = false
+    @AppStorage("manga.spread.gap") private var mangaGap = 8.0
+    @AppStorage("manga.mac.strip.width") private var stripWidth = 760.0
+    @AppStorage("manga.mac.counter") private var pageCounter = true
+    @AppStorage("manga.mac.fill") private var fillWidth = false
+    @AppStorage("manga.auto.speed") private var stripSpeed = 60.0
+    @AppStorage("manga.auto.next") private var stripAutoNext = true
+    @AppStorage("manga.f.dim") private var mangaDim = 0.0
+    @AppStorage("manga.f.warm") private var mangaWarm = 0.0
+    @AppStorage("manga.f.gray") private var mangaGray = false
+    @AppStorage("anime.player.systemControls") private var systemControls = false
+    @AppStorage("anime.player.hideDelay") private var controlsDelay = 3.0
+    @AppStorage("reader.font") private var novelFontSize = 18.0
+    @AppStorage("reader.lh") private var novelSpacing = 0.4
+    @AppStorage("reader.margin") private var novelMargin = 24.0
+    @AppStorage("novel.mac.column") private var novelColumn = 720.0
+    @AppStorage("reader.theme") private var novelTheme = "dark"
+    @AppStorage("reader.bold") private var novelBold = false
+    @AppStorage("reader.justify") private var novelJustify = false
+    @AppStorage("reader.indent") private var novelIndent = false
     @AppStorage("manga.tapzones") private var tapZones = true
     @AppStorage("manga.anim") private var mangaAnim = "slide"
     @AppStorage("manga.autobg") private var mangaAutoBG = false
@@ -74,18 +95,16 @@ struct SettingsView: View {
     @AppStorage("off.prefetch") private var offPrefetch = false
     @AppStorage("off.limitGB") private var offLimit = 0
     @AppStorage("off.overflow") private var offOverflow = "refuse"
-    @ObservedObject private var offline = OfflineStore.current
+    @ObservedObject private var mangaOffline = OfflineStore.manga
+    @ObservedObject private var novelOffline = OfflineStore.shared
+    private var offline: OfflineStore { LibSite.current.isManga ? mangaOffline : novelOffline }
+    @State private var confirmRestore = false
     @State private var confirmOffline = false
     @ObservedObject private var auth = AuthStore.shared
-    @ObservedObject private var heroLook = ProfileLook.shared
-    @State private var custom: Color = Theme.accent
     @State private var info: String?
     @State private var shareItem: ShareItem?
-    @State private var showImporter = false
-    @State private var showExporter = false
     @State private var restored = false
     @State private var showRestartAlert = false
-    @State private var showFolderImporter = false
     @State private var backupInfo = ""
     @State private var confirmSignOut = false
     @State private var confirmHistory = false
@@ -117,15 +136,6 @@ struct SettingsView: View {
         ($0.rawValue, $0.title, $0.siteName, true)
     }
 
-    private func platformIcon(_ id: String) -> String {
-        switch id {
-        case "ranobe": return "text.book.closed.fill"
-        case "manga": return "books.vertical.fill"
-        case "hentai": return "flame.fill"
-        default: return "play.rectangle.fill"
-        }
-    }
-
     private var platformHint: String {
         switch platform {
         case "ranobe": return "Ранобэ: читалка с темами и шрифтами, скачивание глав для чтения без сети."
@@ -143,110 +153,28 @@ struct SettingsView: View {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { platform = id }
     }
 
-    private func card<Content: View>(_ title: String, icon: String = "gearshape.fill", tint: Color = Theme.accent,
-                                     @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 32, height: 32)
-                    .background(Theme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
-
-    private func groupTitle(_ t: String) -> some View {
-        Text(t.uppercased())
-            .font(.caption.weight(.bold))
-            .tracking(1.2)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 10)
-            .padding(.leading, 6)
-    }
-
-    private var heroSubtitle: String {
-        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-        let pl = platforms.first { $0.0 == platform }?.2 ?? "AnimeLib"
-        return "Версия \(v) · \(pl)"
-    }
-
-    private var hero: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 14) {
-                // твоя аватарка (своя из галереи или с сайта); без входа — значок приложения
-                Group {
-                    if heroLook.useAvatar, let a = heroLook.avatar {
-                        ProfileMediaView(media: a, maxPixel: 300)
-                    } else if let av = auth.user?.avatar {
-                        AnimatedRemoteImage(url: av, maxPixel: 300)
-                    } else {
-                        Image(systemName: "sparkles.tv.fill")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    }
-                }
-                .frame(width: 64, height: 64)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(auth.user?.username ?? "Yume").font(.title3.weight(.bold)).lineLimit(1)
-                    Text(heroSubtitle).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 8) {
-                heroStat("arrow.down.circle.fill", "\(offline.allEntries.count)", "скачано")
-                heroStat("internaldrive.fill", offline.totalBytes == 0 ? "0 МБ" : fmtBytes(offline.totalBytes), "занято")
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
-    }
-
-    private func heroStat(_ icon: String, _ value: String, _ title: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
-            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .background(Theme.chip, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    // MARK: ряды в стиле «Настроек» iOS
-
     private func iconBadge(_ name: String) -> some View { SettingsIcon(name: name) }
 
-    private var rowDivider: some View { Divider().padding(.leading, 42) }
+    private var rowDivider: some View { Divider().padding(.leading, 36) }
 
     private func listCard<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         VStack(spacing: 0) { content() }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.09), lineWidth: 1))
     }
 
     private func section<C: View>(_ title: String, tint: Color = SettingsTint.dev, footer: String? = nil,
                                   @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase).padding(.horizontal, 18)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader).padding(.horizontal, 3)
             listCard { content() }
                 .environment(\.sectionTint, tint)
             if let footer {
                 Text(footer.noHyphens).font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -255,21 +183,42 @@ struct SettingsView: View {
     /// Короткое название в одну строку и, если нужно, серая подпись под ним
     private func rowText(_ title: String, _ subtitle: String?, tint: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.body).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.85)
+            Text(title).font(.body).foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
             if let subtitle {
-                Text(subtitle.noHyphens).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                Text(subtitle.noHyphens).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func toggleRow(_ icon: String, _ title: String, _ subtitle: String? = nil, _ on: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            iconBadge(icon)
-            rowText(title, subtitle)
-            Spacer(minLength: 8)
-            Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
+        Toggle(isOn: on) {
+            HStack(spacing: 10) {
+                iconBadge(icon)
+                rowText(title, subtitle)
+            }
         }
-        .padding(.vertical, subtitle == nil ? 9 : 8)
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .tint(Theme.accent)
+        .padding(.vertical, 10)
+    }
+
+    private func sliderRow(_ title: String, _ binding: Binding<Double>, in range: ClosedRange<Double>,
+                           step: Double, value: (Double) -> String) -> some View {
+        let bounded = Binding<Double>(get: {
+            let v = binding.wrappedValue
+            return v.isFinite ? min(max(v, range.lowerBound), range.upperBound) : range.lowerBound
+        }, set: { binding.wrappedValue = $0 })
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 4)
+                Text(value(bounded.wrappedValue)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Slider(value: bounded, in: range, step: step)
+                .tint(Theme.accent).accessibilityLabel(title)
+        }
+        .padding(.vertical, 10)
     }
 
     private func actionRow(_ icon: String, _ title: String, _ subtitle: String? = nil, tint: Color = .primary,
@@ -324,151 +273,166 @@ struct SettingsView: View {
 
     // MARK: внешний вид
 
-    private func themePreview(_ id: String) -> some View {
-        let darkBG = Color(white: 0.11), lightBG = Color(white: 0.96)
-        func screen(_ bg: Color, _ fg: Color) -> some View {
-            ZStack(alignment: .topLeading) {
-                bg
-                VStack(alignment: .leading, spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(fg.opacity(0.5)).frame(width: 22, height: 4)
-                    RoundedRectangle(cornerRadius: 3).fill(fg.opacity(0.18)).frame(height: 10)
-                    RoundedRectangle(cornerRadius: 3).fill(fg.opacity(0.18)).frame(height: 10)
-                }
-                .padding(7)
-            }
-        }
-        return ZStack {
-            if id == "dark" { screen(darkBG, .white) }
-            else if id == "light" { screen(lightBG, .black) }
-            else { HStack(spacing: 0) { screen(lightBG, .black); screen(darkBG, .white) } }
-        }
-        .frame(height: 58)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.18), lineWidth: 0.5))
-    }
-
     private var platformSwitch: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(platforms, id: \.0) { pl in
-                    let on = platform == pl.0
-                    Button { choosePlatform(pl.0) } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: platformIcon(pl.0)).font(.system(size: 19, weight: .semibold))
-                            Text(pl.1).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(on ? Color.white : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 58)
-                        .background {
-                            if on { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Theme.accent) }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+        section("Платформа", footer: platformHint) {
+            Picker("Активная платформа", selection: Binding(get: { platform }, set: choosePlatform)) {
+                ForEach(MacPlatform.allCases) { item in
+                    Label(item.title, systemImage: item.icon).tag(item.rawValue)
                 }
             }
-            .padding(5)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).stroke(Color.white.opacity(0.07), lineWidth: 0.5))
-            Text(platformHint.noHyphens)
-                .font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18)
+            .pickerStyle(.menu)
+            .padding(.vertical, 10)
         }
     }
 
     private var appearanceBlock: some View {
-        section("Внешний вид") {
-            HStack(spacing: 10) {
-                ForEach([("system", "Системная"), ("dark", "Тёмная"), ("light", "Светлая")], id: \.0) { t in
-                    let on = appTheme == t.0
-                    Button { Haptics.select(); appTheme = t.0 } label: {
-                        VStack(spacing: 8) {
-                            themePreview(t.0)
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(Theme.accent, lineWidth: on ? 2.5 : 0))
-                            Text(t.1).font(.footnote.weight(on ? .semibold : .regular))
-                                .foregroundStyle(on ? Theme.accent : Color.primary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 14)
+        section("Цвет и тема", tint: SettingsTint.feel) {
+            segRow("Оформление", $appTheme, [("system", "Системное"), ("dark", "Тёмное"), ("light", "Светлое")])
             rowDivider
-            HStack(spacing: 0) {
-                ForEach(presets, id: \.1) { p in
-                    let on = accentHex.uppercased() == p.1
-                    Circle()
-                        .fill(Color(hex: p.1))
-                        .frame(width: 30, height: 30)
-                        .overlay { if on { Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(.white) } }
-                        .padding(3)
-                        .overlay(Circle().stroke(Color(hex: p.1), lineWidth: on ? 2 : 0))
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
-                        .onTapGesture { Haptics.select(); accentHex = p.1 }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Акцентный цвет").font(.subheadline)
+                HStack(spacing: 5) {
+                    ForEach(presets, id: \.1) { preset in
+                        let on = AccentContrast.normalized(accentHex) == preset.1
+                        Button { accentHex = preset.1 } label: {
+                            Circle().fill(Color(hex: preset.1))
+                                .frame(width: 26, height: 26)
+                                .overlay {
+                                    if on {
+                                        Image(systemName: "checkmark").font(.caption.bold())
+                                            .foregroundStyle(AccentContrast.usesDarkText(preset.1) ? Color.black : Color.white)
+                                    }
+                                }
+                                .padding(3)
+                                .overlay(Circle().strokeBorder(on ? Color.primary.opacity(0.55) : Color.clear, lineWidth: 1.5))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(preset.0)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                        .help(preset.0)
+                    }
+                    Spacer(minLength: 0)
+                    ColorPicker("Свой цвет", selection: Binding(get: { Color(hex: AccentContrast.normalized(accentHex)) },
+                              set: { accentHex = $0.hexString }), supportsOpacity: false)
+                        .labelsHidden()
+                        .accessibilityLabel("Свой акцентный цвет")
                 }
-                ColorPicker("Свой цвет", selection: $custom, supportsOpacity: false)
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity)
-                    .onChange(of: custom) { _, c in accentHex = c.hexString }
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
         }
     }
 
     // MARK: чтение и просмотр
 
     private var feelBlock: some View {
-        section("Отклик", tint: SettingsTint.feel) {
-            toggleRow("sun.max.fill", "Не гасить экран", "пока читаешь или смотришь", $keepAwake)
+        section("Поведение", tint: SettingsTint.feel) {
+            toggleRow("sun.max", "Не гасить экран", "Во время чтения или просмотра", $keepAwake)
             rowDivider
-            toggleRow("exclamationmark.shield.fill", "Показывать 18+", "в каталоге и поиске, нужен вход в аккаунт", $showAdult)
+            toggleRow("hand.tap", "Тактильный отклик", "На поддерживаемых устройствах ввода", $haptics)
+            rowDivider
+            toggleRow("exclamationmark.shield", "Показывать 18+", "В каталоге и поиске; нужен вход в аккаунт", $showAdult)
         }
     }
 
     private var ranobeBlock: some View {
-        section("Чтение ранобэ", tint: SettingsTint.reading,
-                footer: "В режиме «Страницы» глава режется на страницы по размеру экрана. Шрифт и тему можно менять в самой читалке.") {
-            segRow("Режим", $novelMode, [("pages", "Страницы"), ("scroll", "Прокрутка")])
-            rowDivider
-            segRow("Листание", $novelAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+        VStack(alignment: .leading, spacing: 18) {
+            section("Режим чтения", tint: SettingsTint.reading) {
+                segRow("Режим", $novelMode, [("pages", "Страницы"), ("scroll", "Прокрутка")])
+                rowDivider
+                segRow("Листание", $novelAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+            }
+            section("Текст", tint: SettingsTint.reading, footer: "Шрифт и дополнительные темы также доступны в самой читалке.") {
+                sliderRow("Размер текста", $novelFontSize, in: 12...34, step: 1) { "\(Int($0)) пт" }
+                rowDivider
+                sliderRow("Межстрочный интервал", $novelSpacing, in: 0.15...0.9, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                rowDivider
+                sliderRow("Ширина колонки", $novelColumn, in: 480...1050, step: 10) { "\(Int($0)) пт" }
+                rowDivider
+                sliderRow("Поля", $novelMargin, in: 8...48, step: 2) { "\(Int($0)) пт" }
+                rowDivider
+                toggleRow("bold", "Жирный шрифт", nil, $novelBold)
+                rowDivider
+                toggleRow("text.justify", "Выравнивание по ширине", "При горизонтальном чтении", $novelJustify)
+                rowDivider
+                toggleRow("text.indent", "Красная строка", "При горизонтальном чтении", $novelIndent)
+                rowDivider
+                Picker("Тема чтения", selection: $novelTheme) {
+                    ForEach([("auto", "Системная"), ("light", "Светлая"), ("dark", "Тёмная"), ("black", "Чёрная"),
+                             ("ambient", "Как вокруг"), ("quiet", "Тишина"), ("paper", "Бумага"),
+                             ("accent", "Акцент"), ("sepia", "Покой"), ("focus", "Фокус")], id: \.0) { item in
+                        Text(item.1).tag(item.0)
+                    }
+                }
+                .pickerStyle(.menu).padding(.vertical, 10)
+            }
         }
     }
 
     private var mangaBlock: some View {
-        section("Чтение манги", tint: SettingsTint.reading,
-                footer: "Режим можно поменять для каждого тайтла прямо в читалке, он запомнится.") {
-            segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Одна"), ("spread", "Две"), ("scroll", "Лента")])
-            rowDivider
-            toggleRow("book.pages", "Разворот справа налево", "первая страница справа, вторая слева", $mangaSpreadRTL)
-            rowDivider
-            toggleRow("book.pages", "Книжный переплёт", "мягкая тень между страницами разворота", $mangaBookBinding)
-            rowDivider
-            toggleRow("doc", "Первая страница отдельно", "для двухстраничного режима", $mangaSpreadCover)
-            rowDivider
-            segRow("Листание", $mangaAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
-            rowDivider
-            toggleRow("hand.point.up.left.fill", "Тап по краям", "листает страницы", $tapZones)
-            rowDivider
-            toggleRow("rectangle.inset.filled", "Фон под страницу", "белый или чёрный по краям", $mangaAutoBG)
-            rowDivider
-            toggleRow("sparkles", "Чёткость маленьких сканов", "увеличивать с резкостью (после перезапуска)", $sharpenScans)
+        VStack(alignment: .leading, spacing: 18) {
+            section("Режим чтения", tint: SettingsTint.reading, footer: "Общие значения применяются к тайтлам без собственных настроек.") {
+                segRow("Режим по умолчанию", $mangaMode, [("auto", "Авто"), ("pages", "Одна"), ("spread", "Две"), ("scroll", "Лента")])
+                rowDivider
+                toggleRow("doc.text", "Счётчик страниц", "В полноэкранном режиме", $pageCounter)
+                rowDivider
+                toggleRow("hand.point.up.left", "Щелчок по краям", "Листает отдельные страницы", $tapZones)
+            }
+            section("Манга · страницы и развороты", tint: SettingsTint.reading) {
+                toggleRow("book.pages", "Справа налево", "Первая страница справа, вторая слева", $mangaSpreadRTL)
+                rowDivider
+                toggleRow("book.pages", "Книжный переплёт", "Мягкая тень только в зазоре разворота", $mangaBookBinding)
+                rowDivider
+                sliderRow("Зазор между страницами", $mangaGap, in: 0...24, step: 1) { "\(Int($0)) пт" }
+                rowDivider
+                toggleRow("doc", "Первая страница отдельно", "Для двухстраничного режима", $mangaSpreadCover)
+                rowDivider
+                toggleRow("arrow.left.and.right", "По ширине окна", "В одностраничном режиме", $fillWidth)
+                rowDivider
+                segRow("Листание", $mangaAnim, [("slide", "Сдвиг"), ("fade", "Плавно"), ("book", "Как в книге")])
+                rowDivider
+                toggleRow("sparkles", "Чёткость маленьких сканов", "Увеличение с резкостью для обычных страниц", $sharpenScans)
+            }
+            section("Манхва · вертикальная лента", tint: SettingsTint.reading,
+                    footer: "Высокое качество ленты включено автоматически. ↑ / ↓ и пробел прокручивают почти на высоту окна.") {
+                sliderRow("Ширина ленты", $stripWidth, in: 360...1800, step: 20) { "\(Int($0)) пт" }
+                rowDivider
+                sliderRow("Скорость автопрокрутки", $stripSpeed, in: 15...240, step: 5) { "\(Int($0)) пт/с" }
+                rowDivider
+                toggleRow("forward.end", "Автопереход на главу", "При автопрокрутке", $stripAutoNext)
+            }
+            section("Изображение и комфорт", tint: SettingsTint.reading) {
+                toggleRow("rectangle.inset.filled", "Фон под страницу", "Подбор белого или чёрного фона", $mangaAutoBG)
+                rowDivider
+                sliderRow("Затемнение", $mangaDim, in: 0...0.7, step: 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                rowDivider
+                sliderRow("Тёплый фильтр", $mangaWarm, in: 0...0.5, step: 0.025) { "\(Int(($0 * 200).rounded()))%" }
+                rowDivider
+                toggleRow("circle.lefthalf.filled", "Чёрно-белый режим", nil, $mangaGray)
+            }
         }
     }
 
     private var playbackBlock: some View {
-        section("Воспроизведение", tint: SettingsTint.playback,
-                footer: "Kodik открывается в веб-плеере: выбери качество и нажми «на весь экран» — включится родной плеер iOS.") {
-            rowDivider
-            toggleRow("bolt.fill", "Kodik без веб-плеера", "при доступном прямом потоке", $kodikDirect)
-            rowDivider
-            toggleRow("gobackward", "С места остановки", "продолжать серию, где закончил", $resume)
-            rowDivider
-            toggleRow("forward.end.fill", "Автопереход", "следующая серия после конца", $autoNext)
+        VStack(alignment: .leading, spacing: 18) {
+            section("Воспроизведение", tint: SettingsTint.playback) {
+                toggleRow("bolt.fill", "Прямой поток Kodik", "При доступном прямом потоке вместо веб-плеера", $kodikDirect)
+                rowDivider
+                toggleRow("gobackward", "С места остановки", "Продолжать с сохранённой позиции", $resume)
+                rowDivider
+                toggleRow("forward.end.fill", "Автопереход", "Следующая серия после окончания", $autoNext)
+            }
+            section("Управление и полный экран", tint: SettingsTint.playback,
+                    footer: "F или двойной щелчок по прямому видеопотоку — полноэкранный режим. Esc — выход, H — показать управление. Веб-провайдеры управляют своими элементами самостоятельно.") {
+                toggleRow("pip", "Системные элементы AVKit", "Для прямого видео; доступность PiP и AirPlay зависит от потока", $systemControls)
+                rowDivider
+                Picker("Скрытие управления", selection: $controlsDelay) {
+                    Text("Не скрывать").tag(0.0)
+                    ForEach([2.0, 3.0, 5.0, 8.0, 10.0], id: \.self) { delay in
+                        Text("\(Int(delay)) сек.").tag(delay)
+                    }
+                }
+                .pickerStyle(.menu).padding(.vertical, 10)
+            }
         }
     }
 
@@ -476,9 +440,14 @@ struct SettingsView: View {
 
     private var downloadsBlock: some View {
         section("Загрузки", tint: SettingsTint.downloads) {
-            linkRow("arrow.down.circle.fill", "Скачанное",
-                    value: offline.allEntries.isEmpty ? "пусто" : "\(offline.allEntries.count) · \(fmtBytes(offline.totalBytes))") { OfflineLibraryView() }
-            rowDivider
+            if MacNavigationPolicy.platform(platform).supportsDownloads {
+                linkRow("arrow.down.circle.fill", "Скачанное", "Текущее хранилище",
+                        value: offline.allEntries.isEmpty ? "пусто" : "\(offline.allEntries.count) · \(fmtBytes(offline.totalBytes))") { OfflineLibraryView() }
+                rowDivider
+            } else {
+                textRow("Для управления скачанными главами переключите платформу на мангу или ранобэ. Лимит ниже общий для всех загрузок.")
+                rowDivider
+            }
             HStack(spacing: 12) {
                 iconBadge("externaldrive.fill")
                 rowText("Лимит места", nil)
@@ -500,13 +469,13 @@ struct SettingsView: View {
             rowDivider
             toggleRow("wifi", "Только по Wi‑Fi", nil, $offWifi)
             rowDivider
-            toggleRow("arrow.down.to.line", "Докачивать вперёд", "3 следующие главы при чтении", $offPrefetch)
-            if offline.totalBytes > 0 {
+            toggleRow("arrow.down.to.line", "Докачивать вперёд", "Предзагрузка следующих глав, где поддерживается", $offPrefetch)
+            if MacNavigationPolicy.platform(platform).supportsDownloads && offline.totalBytes > 0 {
                 rowDivider
-                actionRow("trash.fill", "Удалить все загрузки", tint: .red) { confirmOffline = true }
+                actionRow("trash.fill", "Удалить все загрузки", LibSite.current.isManga ? "Манга и HentaiLib используют общее хранилище" : "Хранилище ранобэ", tint: .red) { confirmOffline = true }
             }
         }
-        .confirmationDialog("Удалить все скачанные главы?", isPresented: $confirmOffline, titleVisibility: .visible) {
+        .confirmationDialog("Удалить все скачанные главы из текущего хранилища?", isPresented: $confirmOffline, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { offline.removeAll() }
         }
     }
@@ -531,8 +500,6 @@ struct SettingsView: View {
             }
             .padding(.vertical, 9)
             .onAppear { imageCacheBytes = ImageLoader.cachesBytes }
-            rowDivider
-            linkRow("network", "Сеть и запросы", "очередь, ограничения и кэш каталога") { NetworkStatusView() }
         }
     }
 
@@ -614,8 +581,7 @@ struct SettingsView: View {
             .padding(.vertical, 9)
             rowDivider
             actionRow("arrow.down.doc.fill", "Загрузить копию", "из папки Документы") {
-                let r = BackupManager.readAppFolderCopy()
-                finishRestore(r.0, r.1)
+                confirmRestore = true
             }
             rowDivider
             actionRow("square.and.arrow.up.fill", "Отправить копию", "в Finder, AirDrop, почту и т. п.") {
@@ -624,43 +590,49 @@ struct SettingsView: View {
             }
             if restored {
                 rowDivider
-                actionRow("power", "Закрыть приложение", "чтобы применить копию") { exit(0) }
+                actionRow("power", "Закрыть приложение", "чтобы применить копию") { NSApp.terminate(nil) }
             }
             if !backupInfo.isEmpty {
                 rowDivider
                 textRow(backupInfo)
             }
         }
+        .confirmationDialog("Восстановить данные из копии?", isPresented: $confirmRestore, titleVisibility: .visible) {
+            Button("Восстановить", role: .destructive) {
+                let r = BackupManager.readAppFolderCopy()
+                finishRestore(r.0, r.1)
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Значения из файла заменят соответствующие текущие записи. Перед импортом создаётся контрольная копия.")
+        }
         .macSheet(item: $shareItem, size: .compact, showsClose: false) { item in ShareSheet(url: item.url) }
     }
 
     private var devBlock: some View {
-        section("Для разработчика", tint: SettingsTint.dev) {
+        section("Сеть и диагностика", tint: SettingsTint.dev) {
+            linkRow("network", "Сеть и запросы", "Очередь, ограничения и кэш каталога") { NetworkStatusView() }
+            rowDivider
             linkRow("waveform.path.ecg", "Журнал запросов сайта", "чтобы настроить синхронизацию с сайтом") { SiteLogView() }
             rowDivider
             linkRow("globe", "Любой сайт", "открыть адрес и записать все его запросы") { AnySiteLogView() }
         }
     }
 
-    @ViewBuilder
     private var accountBlock: some View {
-        if let u = auth.user {
-            listCard {
-                Button { confirmSignOut = true } label: {
-                    Text("Выйти из аккаунта \(u.username)")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.red)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
+        section("Учётная запись", tint: SettingsTint.profile) {
+            if let u = auth.user {
+                HStack(spacing: 10) {
+                    iconBadge("person.crop.circle")
+                    rowText(u.username, "Аккаунт Lib")
+                    Spacer()
+                    Button("Выйти", role: .destructive) { confirmSignOut = true }
+                        .buttonStyle(.bordered)
                 }
-                .buttonStyle(.pressable)
+                .padding(.vertical, 10)
+            } else {
+                textRow("Для входа откройте раздел «Профиль».")
             }
-        } else {
-            Text("Вход — во вкладке «Профиль».")
-                .font(.footnote).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
         }
     }
 
@@ -678,48 +650,137 @@ struct SettingsView: View {
         .padding(.top, 4)
     }
 
+    private var matchingSections: [DesktopSettingsSection] { DesktopSettingsSection.matching(sectionQuery) }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Найти раздел", text: $sectionQuery)
+                .textFieldStyle(.plain)
+                .accessibilityLabel("Поиск разделов настроек")
+            if !sectionQuery.isEmpty {
+                Button { sectionQuery = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Очистить поиск")
+            }
+        }
+        .padding(9)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var settingsSidebar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Настройки").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            searchField
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(matchingSections) { category in
+                        Button { selectedSection = category } label: {
+                            HStack(spacing: 9) {
+                                Image(systemName: category.symbol).frame(width: 21)
+                                Text(category.title).multilineTextAlignment(.leading)
+                                Spacer(minLength: 1)
+                            }
+                            .font(.subheadline.weight(selectedSection == category ? .semibold : .regular))
+                            .foregroundStyle(selectedSection == category ? Theme.accent : Color.primary)
+                            .padding(.horizontal, 10).padding(.vertical, 9)
+                            .background(selectedSection == category ? Theme.accent.opacity(0.13) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selectedSection == category ? .isSelected : [])
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(width: 212)
+        .background(Color.primary.opacity(0.035))
+    }
+
+    private var compactNavigation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Настройки").font(.title2.weight(.semibold))
+            searchField
+            if !matchingSections.isEmpty {
+                Picker("Раздел", selection: $selectedSection) {
+                    ForEach(matchingSections) { category in
+                        Label(category.title, systemImage: category.symbol).tag(category)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(14)
+    }
+
+    @ViewBuilder private var sectionContent: some View {
+        switch selectedSection {
+        case .general: platformSwitch; feelBlock
+        case .appearance: appearanceBlock
+        case .manga: mangaBlock
+        case .novel: ranobeBlock
+        case .playback: playbackBlock
+        case .downloads: downloadsBlock
+        case .account: accountBlock; profileLookBlock
+        case .backup: backupWarning; backupBlock; dataBlock; resetBlock
+        case .advanced: devBlock; versionFooter
+        }
+    }
+
+    private var settingsDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if matchingSections.isEmpty {
+                    ContentUnavailableView.search(text: sectionQuery)
+                        .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
+                    Text(selectedSection.title)
+                        .font(.title.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    sectionContent
+                }
+            }
+            .padding(22)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .id(selectedSection)
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
-                    // заголовок как на остальных вкладках: на той же высоте, без пустой полосы сверху
-                    Text("Настройки")
-                        .font(.largeTitle.bold())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, -4)
-                        .padding(.bottom, -10)
-                    backupWarning
-                    hero
-                    platformSwitch
-                    appearanceBlock
-                    feelBlock
-                    if platform == "ranobe" { ranobeBlock }
-                    if platform == "manga" || platform == "hentai" { mangaBlock }
-                    // каждый раздел — только там, где он работает
-                    if platform == "anime" { playbackBlock } else { downloadsBlock }
-                    dataBlock
-                    profileLookBlock
-                    backupBlock
-                    devBlock
-                    resetBlock
-                    accountBlock
-                    versionFooter
+            GeometryReader { geo in
+                if DesktopSettingsSection.usesSidebar(width: Double(geo.size.width)) {
+                    HStack(spacing: 0) {
+                        settingsSidebar
+                        Divider()
+                        settingsDetail
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        compactNavigation
+                        Divider()
+                        settingsDetail
+                    }
                 }
-                .padding(14)
-                .padding(.bottom, 30)
-                .frame(maxWidth: 820)
-                .frame(maxWidth: .infinity)
             }
-            .statusBarBlur()
             .background(AppBackground())
+            .onChange(of: sectionQuery) { _, _ in
+                if !matchingSections.contains(selectedSection), let first = matchingSections.first {
+                    selectedSection = first
+                }
+            }
             .confirmationDialog("Выйти из аккаунта?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Выйти", role: .destructive) { auth.signOut() }
                 Button("Отмена", role: .cancel) {}
             }
             .alert("Данные восстановлены", isPresented: $showRestartAlert) {
-                Button("Закрыть приложение") { UserDefaults.standard.synchronize(); exit(0) }
+                Button("Закрыть приложение") { UserDefaults.standard.synchronize(); NSApp.terminate(nil) }
             } message: {
-                Text("Чтобы всё подхватилось, приложение закроется. Открой Yume снова.")
+                Text("Чтобы применить копию, откройте Yume снова после закрытия.")
             }
         }
     }
