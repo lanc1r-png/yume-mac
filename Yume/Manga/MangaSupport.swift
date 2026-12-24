@@ -24,6 +24,7 @@ struct MangaPageView: View {
     var onTurn: ((Int) -> Void)? = nil
     var onUnavailableTap: (() -> Void)? = nil
     @State private var image: UIImage?
+    @State private var stripTiles: [CGImage] = []
     @State private var failed = false
     @State private var slow = false
     @State private var note = ""
@@ -76,7 +77,7 @@ struct MangaPageView: View {
         .background(autoBG ? (bg ?? Color.clear) : Color.clear)
         .task(id: "\(page.cacheKey)-\(attempt)-\(autoBG)") { await load() }
         .onDisappear {
-            if vertical { image = nil; bg = nil }
+            if vertical { image = nil; stripTiles = []; bg = nil }
         }
     }
 
@@ -84,13 +85,26 @@ struct MangaPageView: View {
     @ViewBuilder
     private var flow: some View {
         if let image {
-            Image(uiImage: image)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { onTap(0.5) }
+            Group {
+                if page.stripQuality && !stripTiles.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(stripTiles.indices, id: \.self) { i in
+                            Image(decorative: stripTiles[i], scale: 1)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(CGFloat(stripTiles[i].width) / CGFloat(stripTiles[i].height), contentMode: .fit)
+                        }
+                    }
+                } else {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture { onTap(0.5) }
         } else {
             unavailablePage
                 .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
@@ -169,6 +183,21 @@ struct MangaPageView: View {
         if let img = await MangaImageStore.shared.image(for: page) {
             guard !Task.isCancelled else { return }
             // Do not animate the size of long strip placeholders during restoration.
+            if page.stripQuality {
+                let tiles = await Task.detached(priority: .userInitiated) { () -> [CGImage] in
+                    guard let cg = img.cgImage else { return [] }
+                    var result: [CGImage] = []
+                    // Keep textures small even when a single source is tens of thousands of pixels tall.
+                    for y in stride(from: 0, to: cg.height, by: 2048) {
+                        guard let tile = cg.cropping(to: CGRect(x: 0, y: CGFloat(y), width: CGFloat(cg.width),
+                                                             height: CGFloat(min(2048, cg.height - y)))) else { return [] }
+                        result.append(tile)
+                    }
+                    return result
+                }.value
+                guard !Task.isCancelled else { return }
+                stripTiles = tiles
+            }
             image = img
             if autoBG {
                 let color = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
@@ -1083,6 +1112,7 @@ final class AutoScroller {
             if scrollView !== oldValue { atEnd = false; pos = scrollView?.contentView.bounds.origin.y ?? 0 }
         }
     }
+    var stripFrames: [Int: CGRect] = [:]
     var speed: CGFloat = 60
     var canAdvance: () -> Bool = { true }
     /// Возвращает true, если конец главы обработан; иначе проверка повторится.
@@ -1143,7 +1173,7 @@ final class AutoScroller {
         }
         let maxY = total - viewport
         let cur = clip.bounds.origin.y
-        if total > viewport, cur >= maxY - 1 {
+        if total > 0, cur >= maxY - 1 {
             if !atEnd, onEnd() { atEnd = true }
             return
         }

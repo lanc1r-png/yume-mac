@@ -26,8 +26,16 @@ struct MangaPage: Identifiable, Hashable {
     var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
     var sourceID: String? = nil
     var pxWidth: CGFloat = 1536
+    var stripQuality = false
 
-    var cacheKey: NSString { "\(url.absoluteString)#\(Int(pxWidth))#\(referer)" as NSString }
+    var cacheKey: NSString { "\(url.absoluteString)#\(stripQuality ? "strip-hq-v1" : String(Int(pxWidth)))#\(referer)" as NSString }
+
+    func renderedStrip() -> Self {
+        var copy = self
+        copy.stripQuality = true
+        copy.pxWidth = 4096
+        return copy
+    }
 
     func rendered(viewport: CGSize, scale: CGFloat, fit: Bool) -> Self {
         var copy = self
@@ -204,13 +212,14 @@ actor MangaImageStore {
         let urls = page.urls
         let pxW = page.pxWidth
         let referer = page.referer
+        let strip = page.stripQuality
         let t = Task.detached(priority: .userInitiated) { () -> (UIImage?, String) in
             var note = ""
             for u in urls {
                     if Task.isCancelled { return (nil, "Отменено") }
                     if u.isFileURL {
                         if let data = try? Data(contentsOf: u, options: .mappedIfSafe),
-                           let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
+                           let img = (strip ? ImageLoader.decodeStrip(data) : ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true)) {
                             return (img, "")
                         }
                         note = "файл страницы не читается"
@@ -225,7 +234,7 @@ actor MangaImageStore {
                         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                         if code == 429 { return (nil, "CDN ограничил запросы. Повторите после паузы.") }
                         if (200..<300).contains(code) {
-                            if let img = ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true) {
+                            if let img = (strip ? ImageLoader.decodeStrip(data) : ImageLoader.downsampleWidth(data, width: pxW, maxSide: 16000, sharpen: true)) {
                                 return (img, "")
                             }
                             note = "не удалось разобрать картинку (\(data.count) байт, \(resp.mimeType ?? "?"))"

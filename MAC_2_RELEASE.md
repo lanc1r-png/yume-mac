@@ -70,6 +70,13 @@ Existing offline features remain legacy and must not be presented as the complet
 - Align speculative cover sizes with displayed cards and limit prefetch to the initial visible row / rankings. Only visible fresh cards request additional chapter/episode metadata, using the captured platform. Partial feed failures retain loaded data and offer retry; no full-screen blocking loader when one feed arrives.
 - The pure layout policy tests narrow/wide/capped widths, no horizontal overflow, and progress/page clamping. Actual visual inspection and window resizing on macOS, especially very long titles and restoring positions after reader/player closure, remain manual checks.
 
+## RC2 — Vertical webtoon reader (stage 02)
+ 
+- Vertical mode has a separate full-source quality decode/cache path; no artificial upscaling or Lanczos sharpening. Long strips preserve up to 32768 pixels on the long side within a 96 MiB decoded-image budget and a 4096-pixel width ceiling. Very large or low-resolution originals still have unavoidable limitations. Render decoded strips as contiguous 2048-pixel-high slices to avoid giant single display textures; keep speculative high-quality decoding to two pages.
+- A centered adjustable reading column defaults to 760 points, with width controls, presets and a trackpad magnification gesture. Changes keep the current page and attempt to preserve the reading line. The selected width is stored globally, separate from the manga spread preferences.
+- Up/Down, Space/Shift-Space, PageUp/PageDown and visible vertical buttons move by 88% of a viewport, including inside tall images. At the real bottom, another forward action opens the next chapter, or shows a final-chapter notice; no extra interstitial card. Ordinary single and double pages retain their horizontal navigation.
+- Tests cover sizing, decode limits, overlap, chapter boundaries and zoom anchoring. Verify actual scroll/trackpad handling, rendering clarity, memory and position on MacBook with real webtoons; CI smoke does not exercise these interactions.
+
 ## Install after the required CI checks succeed
 
 Download the **Yume-Mac-2.0-RC** Actions artifact on this branch. Unzip the artifact, verify the SHA-256 if desired, then extract Yume-Mac-2.0-RC.zip. Quit the old Yume before launching/testing the new app. Keep a copy of the previous app and independent copies of application data (including Downloads, backup, profile media, and login/session data as applicable) before replacing it. The RC keeps the original bundle ID to avoid splitting existing settings; it is ad-hoc signed, not Developer ID signed or notarized. macOS may require explicit approval for an app obtained outside the App Store; do not disable Gatekeeper globally.

@@ -22,6 +22,17 @@ enum DesktopPerformancePolicy {
         return max(1, Int(min((max(width, height) * scale).rounded(.down), 16000)))
     }
 
+    // Webtoon strips are tall, not low-resolution thumbnails. Preserve native
+    // pixels whenever possible, with an explicit bounded decoded allocation.
+    static let stripPageBytes = 96 * 1024 * 1024
+    static let stripMaxSide = 32768
+    static func stripSide(width: Double, height: Double) -> Int {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 4096 }
+        let scale = min(1, 4096 / width, Double(stripMaxSide) / max(width, height),
+                        sqrt(Double(stripPageBytes) / 4 / width / height))
+        return max(1, Int(min(Double(stripMaxSide), (max(width, height) * scale).rounded(.down))))
+    }
+
     struct AnimationPlan: Equatable {
         let pixelLimit: Int
         let stride: Int

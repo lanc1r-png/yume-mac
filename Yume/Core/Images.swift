@@ -33,8 +33,8 @@ final class ImageCache {
         if let bitmap = img.representations.compactMap({ $0 as? NSBitmapImageRep }).first {
             return DesktopPerformancePolicy.cacheCost(bytesPerRow: bitmap.bytesPerRow, height: bitmap.pixelsHigh)
         }
-        let width = DesktopPerformancePolicy.pixelLimit(Double(img.size.width * img.scale), maximum: 16000)
-        let height = DesktopPerformancePolicy.pixelLimit(Double(img.size.height * img.scale), maximum: 16000)
+        let width = DesktopPerformancePolicy.pixelLimit(Double(img.size.width * img.scale), maximum: DesktopPerformancePolicy.stripMaxSide)
+        let height = DesktopPerformancePolicy.pixelLimit(Double(img.size.height * img.scale), maximum: DesktopPerformancePolicy.stripMaxSide)
         return DesktopPerformancePolicy.cacheCost(bytesPerRow: width * 4, height: height)
     }
 
@@ -178,6 +178,18 @@ actor ImageLoader {
         let side = DesktopPerformancePolicy.pageSide(width: Double(pw), height: Double(ph),
             targetWidth: Double(target), maxSide: Double(maxSide))
         return downsample(data, maxPixel: CGFloat(side), maxAllowed: 16000)
+    }
+
+    /// Never artificially upscale webtoon artwork. Decode at source resolution
+    /// up to the strip-specific safety budget; display tiles avoid one enormous GPU texture.
+    nonisolated static func decodeStrip(_ data: Data) -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let h = props[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        let side = DesktopPerformancePolicy.stripSide(width: Double(w), height: Double(h))
+        return downsample(data, maxPixel: CGFloat(side), maxAllowed: DesktopPerformancePolicy.stripMaxSide)
     }
 
     nonisolated static func downsample(_ data: Data, maxPixel: CGFloat, maxAllowed: Int = 8192) -> UIImage? {

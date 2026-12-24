@@ -116,6 +116,35 @@ enum DesktopReaderPolicy {
         return min(4096, max(256, (target / 256).rounded(.up) * 256))
     }
 
+    static func stripWidth(preferred: Double, viewport: CGFloat) -> CGFloat {
+        let width = preferred.isFinite ? min(max(preferred, 360), 1800) : 760
+        return min(CGFloat(width), max(1, viewport.isFinite ? viewport : 760))
+    }
+
+    /// Advance by a viewport with a small overlap so no dialogue is skipped.
+    enum StripStep: Equatable {
+        case scroll(CGFloat), nextChapter, finished, stay
+    }
+
+    static func stripStep(offset: CGFloat, viewport: CGFloat, document: CGFloat,
+                          forward: Bool, hasNextChapter: Bool) -> StripStep {
+        guard offset.isFinite, viewport.isFinite, document.isFinite, viewport > 0, document > 0 else { return .stay }
+        let limit = max(0, document - viewport)
+        let current = min(max(0, offset), limit)
+        if forward && current >= limit - 2 { return hasNextChapter ? .nextChapter : .finished }
+        if !forward && current <= 2 { return .stay }
+        return .scroll(min(max(0, current + (forward ? 1 : -1) * viewport * 0.88), limit))
+    }
+
+    static func stripZoomAnchor(frame: CGRect, viewport: CGFloat, widthRatio: CGFloat) -> CGFloat {
+        guard frame.height > 0, viewport > 0, widthRatio.isFinite, widthRatio > 0 else { return 0 }
+        let readingLine = viewport * 0.35
+        let fraction = min(max((readingLine - frame.minY) / frame.height, 0), 1)
+        let newHeight = frame.height * widthRatio
+        guard newHeight > viewport else { return 0 }
+        return min(max((fraction * newHeight - readingLine) / (newHeight - viewport), 0), 1)
+    }
+
     static func horizontalTurn(dx: CGFloat, dy: CGFloat, zoom: CGFloat) -> Int? {
         guard zoom <= 1.05, abs(dx) >= 55, abs(dx) > abs(dy) * 1.5 else { return nil }
         return dx > 0 ? 1 : -1
