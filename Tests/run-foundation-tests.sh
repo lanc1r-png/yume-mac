@@ -23,3 +23,12 @@ swiftc Yume/Core/LibraryCollectionPolicy.swift Tests/LibraryCollectionPolicyTest
 
 swiftc Yume/Core/DesktopReaderPolicy.swift Tests/DesktopReaderPolicyTests.swift -o "$temp/reader-tests"
 "$temp/reader-tests"
+
+swiftc Yume/Core/ReaderVisionPolicy.swift Tests/ReaderVisionPolicyTests.swift -o "$temp/vision-tests"
+"$temp/vision-tests"
+swiftc Yume/Core/ReaderMagnifierPolicy.swift Tests/ReaderMagnifierPolicyTests.swift -o "$temp/magnifier-tests"
+"$temp/magnifier-tests"
+swiftc Yume/Core/ReaderVisionPolicy.swift Yume/Core/DesktopVisionGeometry.swift Tests/DesktopVisionGeometryTests.swift -o "$temp/desktop-vision-tests"
+"$temp/desktop-vision-tests"
+swiftc Yume/Manga/DesktopPageExport.swift Tests/DesktopPageExportTests.swift -o "$temp/desktop-export-tests"
+"$temp/desktop-export-tests"
