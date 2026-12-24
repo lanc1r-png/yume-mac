@@ -574,7 +574,7 @@ struct MangaReaderView: View {
         .padding(.bottom, 4)
     }
 
-    var body: some View {
+    private var readerSurface: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -634,10 +634,17 @@ struct MangaReaderView: View {
                 .transition(.opacity)
             }
         }
+    }
+
+    private var observedSurface: some View {
+        readerSurface
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport = $0 }
         .onChange(of: shown) { _, _ in persistPos() }
         .onChange(of: renderSignature) { _, _ in if activeChapter && visionMode == nil { preload(from: shown) } }
-        .background {
+    }
+
+    private var readerKeyboard: some View {
+        ZStack {
             ZStack {
                 KeyShortcut(.leftArrow) { turn(-1) }
                 KeyShortcut(.rightArrow) { turn(1) }
@@ -674,11 +681,20 @@ struct MangaReaderView: View {
             }
             .disabled(visionMode != nil || showSavePage || exportError != nil || showComments || showSettings || showChapters)
         }
+    }
+
+    private var readerShell: some View {
+        observedSurface
+        .background { readerKeyboard }
         .accessibilityHidden(visionMode != nil)
         .overlay { visionOverlay }
         .background(FullBleedWindow())
         .statusBarHidden(chromeHidden)
         .preferredColorScheme(.dark)
+    }
+
+    private var readerLifecycle: some View {
+        readerShell
         .task(id: index) { await load() }
         .onChange(of: current) { _, v in
             Haptics.select()
@@ -707,6 +723,10 @@ struct MangaReaderView: View {
         .onChange(of: titleMode) { _, v in
             UserDefaults.standard.set(v, forKey: "manga.mode.\(prefsSuffix)")
         }
+    }
+
+    private var readerSheets: some View {
+        readerLifecycle
         .macSheet(isPresented: $showSettings) {
             MangaReaderSettings(titleMode: $titleMode, defaultMode: $defaultMode, own: ownBinding,
                                 anim: bind(\.anim, $anim), autoBG: bind(\.autoBG, $gAutoBG),
@@ -728,6 +748,10 @@ struct MangaReaderView: View {
                     .presentationDragIndicator(.visible)
             }
         }
+    }
+
+    var body: some View {
+        readerSheets
         .fileExporter(isPresented: $showSavePage, document: exportDocument, contentType: exportType,
                       defaultFilename: exportFilename) { outcome in
             exportDocument = nil
