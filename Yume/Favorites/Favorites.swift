@@ -361,8 +361,8 @@ final class FavMetaStore: ObservableObject {
 
     func totalNew(_ list: [Anime]) -> Int { list.filter { newCount($0) > 0 }.count }
 
-    func markSeen(_ a: Anime) {
-        let k = Self.key(a)
+    func markSeen(_ a: Anime, site: LibSite = LibSite.current) {
+        let k = Self.key(a, site: site)
         guard var m = items[k], let c = m.count, m.seen != c else { return }
         m.seen = c
         items[k] = m

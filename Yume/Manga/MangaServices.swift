@@ -24,15 +24,16 @@ struct MangaPage: Identifiable, Hashable {
 
     var url: URL { urls[0] }
     var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
-    /// Страница должна занять по ширине экран, поэтому длинным полосам разрешаем больше пикселей.
-    nonisolated(unsafe) static var screenPx = CGSize(width: 2560, height: 1664)
-    nonisolated(unsafe) static var fill = true
-    /// Ширина в пикселях, в которую страница реально выводится: декодируем ровно столько, чтобы не было мыла.
-    var pxWidth: CGFloat {
-        let r = ratio > 0 ? ratio : 1.5
-        return MangaPage.fill ? MangaPage.screenPx.width : min(MangaPage.screenPx.width, MangaPage.screenPx.height / r)
+    var sourceID: String? = nil
+    var pxWidth: CGFloat = 1536
+
+    var cacheKey: NSString { "\(url.absoluteString)#\(Int(pxWidth))#\(referer)" as NSString }
+
+    func rendered(viewport: CGSize, scale: CGFloat, fit: Bool) -> Self {
+        var copy = self
+        copy.pxWidth = DesktopReaderPolicy.renderWidth(viewport: viewport, scale: scale, ratio: ratio, fit: fit)
+        return copy
     }
-    var maxPixel: CGFloat { min(8192, pxWidth * max(1, ratio > 0 ? ratio : 1.5)) }
 }
 
 actor MangaImageServers {
@@ -54,7 +55,7 @@ actor MangaImageServers {
                 guard let ids = srv["site_ids"] as? [Any], !ids.isEmpty else { return true }
                 return ids.contains { J.int($0) == Int(siteID) }
             }
-            let mine = matched.isEmpty ? arr : matched
+            let mine = matched
             // Главный сервер первым, «сжатые» зеркала (мыльные картинки) — в самый конец
             func packed(_ srv: [String: Any]) -> Bool {
                 let id = (J.str(srv["id"]) ?? "").lowercased()
@@ -71,57 +72,23 @@ actor MangaImageServers {
         return list
     }
 
-    private var rankedBy: [String: [String]] = [:]
-
-    /// Сравнивает размер первой страницы на каждом сервере и ставит вперёд тот, что отдаёт файл побольше:
-    /// сжатая копия всегда меньше оригинала. Результат запоминается для сайта.
-    func ranked(_ input: [String], samplePath: String, site: LibSite = LibSite.current) async -> [String] {
-        // одинаковые адреса в списке серверов бывают: без этого словарь ниже падал
-        var seen = Set<String>()
-        let bases = input.filter { seen.insert($0).inserted }
-        let siteID = site.id
-        if let r = rankedBy[siteID] { return r }
-        guard bases.count > 1 else { return bases }
-        let referer = site.isManga ? site.referer : LibSite.manga.referer
-        let probe = Array(bases.prefix(4))
-        var sizes: [String: Int] = [:]
-        await withTaskGroup(of: (String, Int).self) { group in
-            for b in probe {
-                group.addTask {
-                    guard let u = MangaImageServers.resolve(samplePath, base: b) else { return (b, 0) }
-                    var req = URLRequest(url: u)
-                    req.timeoutInterval = 7
-                    req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-                    req.setValue(referer, forHTTPHeaderField: "Referer")
-                    req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                    guard let (data, resp) = try? await RequestGate.engine.data(for: req, session: .shared, background: true, retries: 0, coalesce: true),
-                          let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return (b, 0) }
-                    if let cr = http.value(forHTTPHeaderField: "Content-Range"),
-                       let total = cr.split(separator: "/").last.flatMap({ Int($0) }) { return (b, total) }
-                    return (b, http.statusCode == 200 ? max(data.count, Int(http.expectedContentLength)) : 0)
-                }
-            }
-            for await (b, n) in group { sizes[b] = n }
-        }
-        // сортировка устойчивая: при равных размерах порядок серверов не меняется
-        let order = Dictionary(bases.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let sorted = bases.sorted {
-            let a = sizes[$0] ?? 0, b = sizes[$1] ?? 0
-            return a != b ? a > b : (order[$0] ?? 0) < (order[$1] ?? 0)
-        }
-        if sizes.values.contains(where: { $0 > 0 }) { rankedBy[siteID] = sorted }
-        return sorted
-    }
-
+    // Use the server preference order directly; no blocking Range probes.
     /// Адрес «как есть»: сервер + путь без правок (так делают сайт и сторонние клиенты).
     static func raw(_ path: String, base: String) -> URL? {
-        if path.hasPrefix("http") { return nil }
+        if URL(string: path)?.scheme != nil { return nil }
+        if path.hasPrefix("//"), let host = URL(string: "https:" + path)?.host, host.contains(".") { return nil }
         return URL(string: base + (path.hasPrefix("/") ? path : "/" + path))
     }
 
     static func resolve(_ path: String, base: String) -> URL? {
         // Путь страницы приходит как «//manga/…»: это часть адреса на сервере картинок, а не хост.
-        if path.hasPrefix("http") { return URL(string: path) }
+        if let absolute = URL(string: path), let scheme = absolute.scheme {
+            return ["http", "https"].contains(scheme.lowercased()) ? absolute : nil
+        }
+        // "//manga/..." is a server-relative path; a dotted host is protocol-relative.
+        if path.hasPrefix("//"), let host = URL(string: "https:" + path)?.host, host.contains(".") {
+            return URL(string: "https:" + path)
+        }
         var b = base
         while b.hasSuffix("/") { b.removeLast() }
         var p = path
@@ -138,35 +105,42 @@ enum MangaService {
 
     /// Скачанная глава: страницы лежат файлами на телефоне, сеть не нужна.
     @MainActor
-    static func localPages(novel: Int, chapter: Int) -> [MangaPage]? {
+    static func localPages(novel: Int, chapter: Int, slug: String? = nil, site: LibSite = LibSite.current) -> [MangaPage]? {
         let store = OfflineStore.manga
-        guard store.isDownloaded(novel, chapter),
+        guard let entry = store.entries[novel],
+              slug == nil || entry.novel.slugUrl == slug,
+              entry.novel.siteIDs?.contains(Int(site.id) ?? -1) == true || (entry.novel.siteIDs == nil && !site.isHentai),
+              store.isDownloaded(novel, chapter),
               let data = try? Data(contentsOf: store.chapterFile(novel, chapter)),
               let root = J.obj(data) as? [String: Any],
               let d = root["data"] as? [String: Any] else { return nil }
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
         for p in raw {
-            guard J.str(p["url"]) ?? J.str(p["image"]) != nil else { continue }
+            guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
             let f = store.mangaPageFile(novel, chapter, out.count)
             guard FileManager.default.fileExists(atPath: f.path) else { return nil }
-            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"])))
+            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourceID: sourceID(p, path: path)))
         }
         return out.isEmpty ? nil : out
     }
 
     static func pages(slug: String, chapter c: NovelChapter, novelID: Int? = nil,
                       site: LibSite = LibSite.current) async throws -> [MangaPage] {
-        if let n = novelID, let local = await localPages(novel: n, chapter: c.id) { return local }
+        if let n = novelID, let local = await localPages(novel: n, chapter: c.id, slug: slug, site: site) { return local }
         let data = try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
                                                         query: NovelService.chapterQuery(c), site: site)
         guard let root = J.obj(data) as? [String: Any],
               let d = root["data"] as? [String: Any] else { throw APIError.badURL }
-        var bases = await MangaImageServers.shared.bases(site: site)
-        if let first = (d["pages"] as? [[String: Any]])?.first, let path = J.str(first["url"]) ?? J.str(first["image"]) {
-            bases = await MangaImageServers.shared.ranked(bases, samplePath: path, site: site)
-        }
+        let bases = await MangaImageServers.shared.bases(site: site)
         return parse(d, bases: bases, site: site)
+    }
+
+    private static func sourceID(_ page: [String: Any], path: String) -> String {
+        if let id = J.s(page["id"]) { return "id:" + id }
+        if let number = J.s(page["number"]) { return "number:" + number }
+        let pathOnly = URLComponents(string: path)?.path ?? path
+        return "path:" + pathOnly.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     static func parse(_ d: [String: Any], bases: [String], site: LibSite = LibSite.current) -> [MangaPage] {
@@ -182,7 +156,7 @@ enum MangaService {
             }
             if urls.isEmpty { continue }
             out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"]),
-                                 referer: site.isManga ? site.referer : LibSite.manga.referer))
+                                 referer: site.isManga ? site.referer : LibSite.manga.referer, sourceID: sourceID(p, path: path)))
         }
         return out
     }
@@ -193,6 +167,8 @@ actor MangaImageStore {
     static let shared = MangaImageStore()
     private var inflight: [String: Task<(UIImage?, String), Never>] = [:]
     private(set) var lastNote = ""
+    private var notes: [String: String] = [:]
+    func note(for page: MangaPage) -> String { notes[page.cacheKey as String] ?? "Не удалось загрузить страницу" }
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -209,17 +185,17 @@ actor MangaImageStore {
     nonisolated static let diskCache = URLCache(memoryCapacity: 30_000_000, diskCapacity: 400_000_000)
 
     func image(for page: MangaPage) async -> UIImage? {
-        let key = ImageCache.key(page.url, page.maxPixel)
+        guard !Task.isCancelled else { return nil }
+        let key = page.cacheKey
         if let c = ImageCache.shared.object(forKey: key) { return c }
-        let id = (key as String) + "#" + page.referer
+        let id = key as String
         if let t = inflight[id] { return await t.value.0 }
         let urls = page.urls
         let pxW = page.pxWidth
         let referer = page.referer
         let t = Task.detached(priority: .userInitiated) { () -> (UIImage?, String) in
             var note = ""
-            for round in 0..<2 {
-                for u in urls {
+            for u in urls {
                     if Task.isCancelled { return (nil, "Отменено") }
                     if u.isFileURL {
                         if let data = try? Data(contentsOf: u),
@@ -250,22 +226,24 @@ actor MangaImageStore {
                     } catch {
                         note = error.localizedDescription
                     }
-                }
-                if round == 0 { try? await Task.sleep(nanoseconds: 700_000_000) }
             }
             return (nil, note + "\n" + (urls.first?.absoluteString ?? ""))
         }
         inflight[id] = t
         let r = await t.value
         inflight[id] = nil
-        if r.0 == nil { lastNote = r.1 }
+        if r.0 == nil {
+            lastNote = r.1
+            if notes.count >= 128 { notes.removeAll(keepingCapacity: true) }
+            notes[id] = r.1
+        } else { notes[id] = nil }
         return r.0
     }
 
     /// Только скачивает страницу в дисковый кэш, не декодируя её: память не занимается,
     /// а когда до страницы дойдёт очередь, она откроется из кэша без сети.
     nonisolated func warm(_ page: MangaPage) async {
-        if ImageCache.shared.object(forKey: ImageCache.key(page.url, page.maxPixel)) != nil { return }
+        if ImageCache.shared.object(forKey: page.cacheKey) != nil { return }
         for u in page.urls {
             if Task.isCancelled || u.isFileURL { return }
             var req = URLRequest(url: u)

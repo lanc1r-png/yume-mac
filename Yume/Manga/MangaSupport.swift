@@ -21,6 +21,7 @@ struct MangaPageView: View {
     var autoBG = false
     let onTap: (CGFloat) -> Void
     var onSwipeUp: (() -> Void)? = nil
+    var onTurn: ((Int) -> Void)? = nil
     @State private var image: UIImage?
     @State private var failed = false
     @State private var note = ""
@@ -71,7 +72,10 @@ struct MangaPageView: View {
             }
         }
         .background(autoBG ? (bg ?? Color.clear) : Color.clear)
-        .task(id: "\(page.id)-\(attempt)") { await load() }
+        .task(id: "\(page.cacheKey)-\(attempt)-\(autoBG)") { await load() }
+        .onDisappear {
+            if vertical { image = nil; bg = nil }
+        }
     }
 
     /// Режим ленты: страницы идут одна под другой, высота по картинке.
@@ -97,7 +101,9 @@ struct MangaPageView: View {
                 }
                 .foregroundStyle(.white.opacity(0.8))
                 .padding(20)
-                .frame(maxWidth: .infinity, minHeight: 200)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 160)
+                .aspectRatio(page.ratio > 0 ? 1 / page.ratio : 0.7, contentMode: .fit)
             }
         } else {
             ZStack {
@@ -118,7 +124,7 @@ struct MangaPageView: View {
                 }
                 .simultaneousGesture(SpatialTapGesture().onEnded { v in onTap(v.location.x / max(size.width, 1)) })
             } else {
-                ZoomableImageView(image: image, dim: dim, onTap: onTap, onSwipeUp: onSwipeUp)
+                ZoomableImageView(image: image, dim: dim, onTap: onTap, onSwipeUp: onSwipeUp, onTurn: onTurn)
                     .frame(width: size.width, height: size.height)
             }
         } else if failed {
@@ -142,15 +148,22 @@ struct MangaPageView: View {
     }
 
     private func load() async {
+        failed = false
         if let img = await MangaImageStore.shared.image(for: page) {
-            withAnimation(.easeOut(duration: 0.15)) { image = img }
-            // Цвет полей считается в фоне: для длинной страницы это заметная работа.
-            bg = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
+            guard !Task.isCancelled else { return }
+            // Do not animate the size of long strip placeholders during restoration.
+            image = img
+            if autoBG {
+                let color = await Task.detached(priority: .utility) { MangaPageView.edgeColor(img) }.value
+                guard !Task.isCancelled else { return }
+                bg = color
+            }
             return
         }
-        if Task.isCancelled { return }
-        note = await MangaImageStore.shared.lastNote
-        failed = true
+        guard !Task.isCancelled else { return }
+        let message = await MangaImageStore.shared.note(for: page)
+        guard !Task.isCancelled else { return }
+        if image == nil { note = message; failed = true }
     }
 }
 
@@ -171,6 +184,10 @@ final class FitScrollView: NSScrollView {
     let imageView = NSImageView()
     private var lastSize: CGSize = .zero
     private weak var lastImage: NSImage?
+    var onTurn: ((Int) -> Void)?
+    private var swipeX: CGFloat = 0
+    private var swipeY: CGFloat = 0
+    private var turned = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -188,6 +205,28 @@ final class FitScrollView: NSScrollView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            let newScale = min(max(magnification * exp(event.scrollingDeltaY * 0.01), minMagnification), maxMagnification)
+            setMagnification(newScale, centeredAt: imageView.convert(event.locationInWindow, from: nil))
+            return
+        }
+        guard let onTurn, magnification <= 1.05, !event.phase.isEmpty, event.momentumPhase.isEmpty else {
+            super.scrollWheel(with: event)
+            return
+        }
+        if event.phase.contains(.began) {
+            swipeX = 0; swipeY = 0; turned = false
+        }
+        swipeX += event.scrollingDeltaX
+        swipeY += event.scrollingDeltaY
+        if !turned, let delta = DesktopReaderPolicy.horizontalTurn(dx: swipeX, dy: swipeY, zoom: magnification) {
+            turned = true
+            onTurn(delta)
+        }
+        if !turned { super.scrollWheel(with: event) }
+    }
 
     override func layout() {
         super.layout()
@@ -209,6 +248,7 @@ struct ZoomableImageView: UIViewRepresentable {
     let onTap: (CGFloat) -> Void
     /// Свайп вверх по странице: на Mac не используется
     var onSwipeUp: (() -> Void)? = nil
+    var onTurn: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -221,10 +261,13 @@ struct ZoomableImageView: UIViewRepresentable {
             let x = g.location(in: s).x
             let frac = x / max(s.bounds.width, 1)
             pending?.cancel()
-            let w = DispatchWorkItem { [weak self] in self?.onTap?(frac) }
+            let w = DispatchWorkItem { [weak self, weak s] in
+                guard let s, s.magnification <= 1.05 else { return }
+                self?.onTap?(frac)
+            }
             pending = w
             // ждём: вдруг это первая половина двойного щелчка
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: w)
+            DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: w)
         }
 
         @objc func double(_ g: NSClickGestureRecognizer) {
@@ -250,6 +293,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
     func updateUIView(_ s: FitScrollView, context: Context) {
         context.coordinator.onTap = onTap
+        s.onTurn = onTurn
         if s.imageView.image !== image {
             s.imageView.image = image
             s.needsLayout = true
@@ -263,9 +307,9 @@ struct ZoomableImageView: UIViewRepresentable {
 final class ChapterCommentsCache {
     private var vms: [Int: CommentsViewModel] = [:]
 
-    func vm(_ chapter: NovelChapter, novel: Anime) -> CommentsViewModel {
+    func vm(_ chapter: NovelChapter, novel: Anime, site: LibSite = LibSite.current) -> CommentsViewModel {
         if let v = vms[chapter.id] { return v }
-        let v = CommentsViewModel(animeID: chapter.id, slug: novel.slugUrl ?? String(novel.id), postType: "chapter")
+        let v = CommentsViewModel(animeID: chapter.id, slug: novel.slugUrl ?? String(novel.id), postType: "chapter", site: site)
         vms[chapter.id] = v
         if vms.count > 6, let old = vms.keys.first(where: { $0 != chapter.id }) { vms[old] = nil }
         return v
@@ -485,6 +529,7 @@ struct MangaReaderSettings: View {
     @Binding var dim: Double
     @Binding var warm: Double
     @Binding var gray: Bool
+    @Binding var showCounter: Bool
     let detected: String
     @Environment(\.dismiss) private var dismiss
 
@@ -652,7 +697,7 @@ struct MangaReaderSettings: View {
                     card {
                         tiles([("slide", "Сдвиг", "arrow.left.and.right"), ("fade", "Плавно", "circle.lefthalf.filled"), ("book", "Как в книге", "book.pages")], $anim)
                         Divider()
-                        note("Работает в режиме «Страницы».")
+                        note("Работает в режиме «Страницы», в том числе по ширине окна. «Как в книге» — объёмный поворот страницы. При уменьшении движения анимации отключаются.")
                     }
 
                     header("play.circle", "Автопрокрутка", .green)
@@ -673,6 +718,8 @@ struct MangaReaderSettings: View {
                         toggle("circle.lefthalf.striped.horizontal", .gray, "Чёрно-белый режим", $gray)
                         Divider()
                         toggle("rectangle.inset.filled", .teal, "Фон под страницу", $autoBG)
+                        Divider()
+                        toggle("number", .blue, "Номер страницы в полноэкранном режиме", $showCounter)
                         Divider()
                         note("Фон под страницу делает поля вокруг белыми или чёрными, чтобы не было тёмных полос у светлых страниц.")
                     }
@@ -978,7 +1025,6 @@ final class AutoScroller {
     private var blocked = false
     private var timer: Timer?
     private var last: CFTimeInterval = 0
-    private var blockedSince: CFTimeInterval = 0
     private var atEnd = false
     private var pos: CGFloat = 0
 
@@ -986,7 +1032,6 @@ final class AutoScroller {
         guard timer == nil else { return }
         atEnd = false
         last = 0
-        blockedSince = 0
         pos = scrollView?.contentView.bounds.origin.y ?? 0
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -998,7 +1043,15 @@ final class AutoScroller {
     func stop() {
         timer?.invalidate()
         timer = nil
+        if blocked { blocked = false; onBlocked(false) }
     }
+
+    var isAtBottom: Bool {
+        guard let sv = scrollView, let doc = sv.documentView else { return false }
+        return sv.contentView.bounds.maxY >= doc.frame.height - 2
+    }
+
+    func rearmEnd() { atEnd = false }
 
     /// Читалка закрыта: отпускаем замыкания, которые держат её экран.
     func detach() {
@@ -1011,17 +1064,16 @@ final class AutoScroller {
         let now = CACurrentMediaTime()
         let dt = last == 0 ? 0 : min(now - last, 0.1)
         last = now
-        guard dt > 0, let sv = scrollView, let doc = sv.documentView else { return }
+        guard dt > 0, let sv = scrollView, sv.window?.isKeyWindow == true,
+              let doc = sv.documentView else { return }
         let clip = sv.contentView
         let viewport = clip.bounds.height
         let total = doc.frame.height
         if canAdvance() {
-            blockedSince = 0
             if blocked { blocked = false; onBlocked(false) }
         } else {
-            if blockedSince == 0 { blockedSince = now }
             if !blocked { blocked = true; onBlocked(true) }
-            if now - blockedSince < 3 { return }
+            return
         }
         let maxY = total - viewport
         let cur = clip.bounds.origin.y
