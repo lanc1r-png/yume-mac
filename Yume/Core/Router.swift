@@ -108,7 +108,7 @@ final class HistoryStore: ObservableObject {
         FavMetaStore.shared.markSeen(anime, site: site)
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: chapterID, episodeTitle: title, updated: Date()), at: 0)
-        if items.count > 30 { items = Array(items.prefix(30)) }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
@@ -117,17 +117,34 @@ final class HistoryStore: ObservableObject {
         items.removeAll { $0.anime.id == anime.id }
         items.insert(HistoryItem(anime: anime, episodeID: episode.id,
                                  episodeTitle: episode.title, updated: Date()), at: 0)
-        if items.count > 30 { items = Array(items.prefix(30)) }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
+        save()
+    }
+
+    /// Apply confirmed remote resume metadata without recording a local visit
+    /// or marking a chapter seen. New items never evict existing history.
+    func importContinuity(_ incoming: [HistoryItem]) {
+        var next = items
+        for item in incoming {
+            if let existing = next.first(where: { $0.anime.id == item.anime.id }), existing.updated > item.updated { continue }
+            next.removeAll { $0.anime.id == item.anime.id }
+            next.append(item)
+        }
+        next.sort { $0.updated == $1.updated ? $0.anime.id < $1.anime.id : $0.updated > $1.updated }
+        items = next
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
     func remove(_ animeID: Int) {
         items.removeAll { $0.anime.id == animeID }
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 
     func clear() {
         items = []
+        if key == "history.hentai.v1", items.count > 30 { items = Array(items.prefix(30)) }
         save()
     }
 

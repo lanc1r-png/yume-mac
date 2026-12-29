@@ -45,6 +45,19 @@ final class ProgressStore: ObservableObject {
         UserDefaults.standard.removeObject(forKey: key)
     }
 
+    var continuityWritable: Bool { !writesBlocked }
+
+    func importContinuity(_ id: Int, _ incoming: WatchProgress) {
+        guard !writesBlocked, !BackupManager.didRestore, !BackupManager.isRestoring else { return }
+        let old = items[String(id)]
+        var next = old.map { $0.updated > incoming.updated ? $0 : incoming } ?? incoming
+        next.everFinished = old?.finished == true || incoming.finished
+        guard old != next else { return }
+        objectWillChange.send()
+        items[String(id)] = next
+        save()
+    }
+
     func get(_ id: Int) -> WatchProgress? { items[String(id)] }
     func position(_ id: Int) -> Double { items[String(id)]?.position ?? 0 }
 

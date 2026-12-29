@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 import AVKit
 import AVFoundation
 import Foundation
@@ -339,6 +340,9 @@ struct ReadPos: Codable {
     var n: Int? = nil   // манга: всего страниц в главе
     var mangaPageID: String? = nil // ID/путь исходной страницы; старые записи читаются без него
     var novelBlockID: Int? = nil // стабильная привязка для иллюстраций и прокрутки
+    var continuitySourcePage: Int? = nil
+    var continuityFraction: Double? = nil
+    var continuityAnchor: ContinuityAnchor? = nil
 }
 
 @MainActor
@@ -346,13 +350,24 @@ final class ReadPosStore {
     static let shared = ReadPosStore()
     private var items: [String: ReadPos] = [:]
     private let key = "readpos.v1"
+    private var writesBlocked = false
+    var continuityWritable: Bool { !writesBlocked }
 
     init() {
-        if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode([String: ReadPos].self, from: d) { items = v }
+        if let d = UserDefaults.standard.data(forKey: key) {
+            do { items = try JSONDecoder().decode([String: ReadPos].self, from: d) }
+            catch { writesBlocked = true }
+        }
     }
 
     func get(_ k: Int) -> ReadPos? { items[String(k)] }
+
+    func importContinuity(_ k: Int, _ pos: ReadPos) {
+        guard !writesBlocked, !BackupManager.didRestore, !BackupManager.isRestoring,
+              items[String(k)].map({ $0.t <= pos.t }) ?? true else { return }
+        items[String(k)] = pos
+        dirty = true
+    }
 
     private var saveTask: Task<Void, Never>?
     private var dirty = false
@@ -361,10 +376,6 @@ final class ReadPosStore {
         guard !BackupManager.didRestore else { return }
         items[String(k)] = pos
         dirty = true
-        if items.count > 300 {
-            let keep = items.sorted { $0.value.t > $1.value.t }.prefix(250)
-            items = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
-        }
         // на диск не чаще раза в секунду: при прокрутке позиция меняется десятки раз
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
@@ -376,7 +387,7 @@ final class ReadPosStore {
 
     func flush() {
         saveTask?.cancel(); saveTask = nil
-        guard dirty, !BackupManager.didRestore else { return }
+        guard dirty, !writesBlocked, !BackupManager.didRestore else { return }
         if let d = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(d, forKey: key)
             dirty = false
@@ -384,6 +395,7 @@ final class ReadPosStore {
     }
 
     func clear() {
+        writesBlocked = false
         saveTask?.cancel(); saveTask = nil; dirty = false
         items = [:]
         UserDefaults.standard.removeObject(forKey: key)

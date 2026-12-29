@@ -66,7 +66,7 @@ struct DetailView: View {
         if let h = HistoryStore.shared.items.first(where: { $0.anime.id == vm.anime.id }),
            let i = vm.episodes.firstIndex(where: { $0.id == h.episodeID }) {
             idx = i
-            if progress.get(h.episodeID)?.finished == true, i + 1 < vm.episodes.count { idx = i + 1 }
+            if progress.get(h.episodeID)?.currentlyFinished == true, i + 1 < vm.episodes.count { idx = i + 1 }
         }
         selected = vm.episodes[idx]
     }
@@ -84,7 +84,7 @@ struct DetailView: View {
     private var continueTitle: String {
         if let h = HistoryStore.shared.items.first(where: { $0.anime.id == vm.anime.id }),
            let i = vm.episodes.firstIndex(where: { $0.id == h.episodeID }) {
-            let next = progress.get(h.episodeID)?.finished == true && i + 1 < vm.episodes.count ? i + 1 : i
+            let next = progress.get(h.episodeID)?.currentlyFinished == true && i + 1 < vm.episodes.count ? i + 1 : i
             return "Продолжить: серия \(vm.episodes[next].number ?? "")"
         }
         return "Смотреть"
