@@ -25,6 +25,8 @@ struct MangaPage: Identifiable, Hashable {
     var url: URL { urls[0] }
     var ratio: CGFloat { width > 0 && height > 0 ? height / width : 0 }
     var sourceID: String? = nil
+    // One-based source ordinal, independent of skipped/unavailable images.
+    var sourcePage: Int? = nil
     var pxWidth: CGFloat = 1536
     var stripQuality = false
 
@@ -124,11 +126,11 @@ enum MangaService {
               let d = root["data"] as? [String: Any] else { return nil }
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
-        for p in raw {
+        for (ordinal, p) in raw.enumerated() {
             guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
             let f = store.mangaPageFile(novel, chapter, out.count)
             guard FileManager.default.fileExists(atPath: f.path) else { return nil }
-            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourceID: sourceID(p, path: path)))
+            out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourceID: sourceID(p, path: path), sourcePage: ordinal + 1))
         }
         return out.isEmpty ? nil : out
     }
@@ -154,7 +156,7 @@ enum MangaService {
     static func parse(_ d: [String: Any], bases: [String], site: LibSite = LibSite.current) -> [MangaPage] {
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
-        for p in raw {
+        for (ordinal, p) in raw.enumerated() {
             guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
             var urls: [URL] = []
             for b in bases {
@@ -164,7 +166,7 @@ enum MangaService {
             }
             if urls.isEmpty { continue }
             out.append(MangaPage(id: out.count, urls: urls, width: num(p["width"]), height: num(p["height"]),
-                                 referer: site.isManga ? site.referer : LibSite.manga.referer, sourceID: sourceID(p, path: path)))
+                                 referer: site.isManga ? site.referer : LibSite.manga.referer, sourceID: sourceID(p, path: path), sourcePage: ordinal + 1))
         }
         return out
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 import AVKit
 import AVFoundation
 import Foundation
@@ -650,13 +651,15 @@ struct NovelReaderView: View {
             let block = page.imageBlockID ?? DesktopNovelPolicy.block(at: page.offset, in: anchors)?.blockID
             let offset = logicalOffset ?? page.offset
             ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: offset, b: block ?? 0,
-                                                    pct: pct, t: now, novelBlockID: block))
+                                                    pct: pct, t: now, novelBlockID: block,
+                                                    continuityAnchor: page.imageBlockID.map { .illustration($0) } ?? .textOffset(offset)))
         } else {
             guard restoreBlock == nil, let block = anchors.first(where: { $0.blockID == visibleBlock }) else { return }
             let i = anchors.firstIndex(of: block) ?? 0
             let pct = i * 100 / max(anchors.count - 1, 1)
             ReadPosStore.shared.set(readKey, ReadPos(c: chapterID, p: scrollOffset ?? block.offset, b: block.blockID,
-                                                    pct: pct, t: now, novelBlockID: block.blockID))
+                                                    pct: pct, t: now, novelBlockID: block.blockID,
+                                                    continuityAnchor: block.length == 0 ? .illustration(block.blockID) : .textOffset(scrollOffset ?? block.offset)))
         }
     }
 
@@ -1117,6 +1120,7 @@ struct NovelReaderView: View {
             Text(String(sel.text.prefix(120)))
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
+        .modifier(EcosystemReaderGuard())
         .onDisappear {
             persistPos()
             ReadPosStore.shared.flush()
@@ -1136,8 +1140,17 @@ struct NovelReaderView: View {
         let entries = NovelPaginator.anchors(blocks: list, title: ch.title)
         anchors = entries
         let saved = ReadPosStore.shared.get(readKey).flatMap { $0.c == ch.id ? $0 : nil }
-        let oldOffset = saved?.p ?? 0
-        let oldID = saved?.novelBlockID ?? (oldOffset == 0 ? saved?.b : nil)
+        var oldOffset = saved?.p ?? 0
+        var oldID = saved?.novelBlockID ?? (oldOffset == 0 ? saved?.b : nil)
+        switch saved?.continuityAnchor {
+        case .start?: oldOffset = 0; oldID = nil
+        case .end?: oldOffset = entries.last.map { $0.offset + $0.length } ?? oldOffset; oldID = nil
+        case .textOffset(let position)?: oldOffset = position; oldID = nil
+        case .block(let id)?, .illustration(let id)?:
+            oldID = id
+            if let target = entries.first(where: { $0.blockID == id }) { oldOffset = target.offset }
+        case nil: break
+        }
         let oldBlock = entries.first(where: { $0.blockID == oldID })
         let offset = pendingOffset ?? (oldOffset > 0 ? oldOffset : (oldBlock?.offset ?? 0))
         let block = pendingOffset != nil ? DesktopNovelPolicy.block(at: offset, in: entries)

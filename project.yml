@@ -6,7 +6,7 @@ options:
 packages:
   YumeCore:
     url: https://github.com/lanc1r-png/hehe-ios.git
-    revision: e9055f4f8cf144d8fe8da03d607ae26c00d00243
+    revision: 12ed7322e9979ccece9a9ab36468008d6e7ef8e2
 targets:
   Yume:
     type: application

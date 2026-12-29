@@ -1325,6 +1325,7 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         header
+                        EcosystemHomeBanner(visibleSite: site.key)
                         if !history.items.isEmpty || todayPick != nil { featured(layout) }
                         historySection(layout)
                         if vm.error != nil { loadingNotice }
@@ -1382,6 +1383,14 @@ struct HomeView: View {
                 }
             }
             .task { await vm.load() }
+            .onReceive(EcosystemSync.shared.$resumeRequest.compactMap { $0 }) { record in
+                guard router.tab == 0, record.key.site.rawValue == site.key,
+                      (try? ContinuityBridge.scope()) != nil,
+                      let item = history.items.first(where: { $0.anime.id == record.key.titleID && $0.episodeID == record.partID }) else { return }
+                guard EcosystemSync.shared.claimResume(record) else { return }
+                openContinue(item.anime)
+                EcosystemSync.shared.acknowledgeResume(record)
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
                 readRefresh &+= 1
             }

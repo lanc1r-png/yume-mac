@@ -319,6 +319,7 @@ final class ReadStore: ObservableObject {
         }
         read[String(novel)] = list
         last[String(novel)] = chapter
+        EcosystemSync.shared.libraryChanged()
         if let d = try? JSONEncoder().encode(read) { UserDefaults.standard.set(d, forKey: "read.v1") }
         if let d = try? JSONEncoder().encode(last) { UserDefaults.standard.set(d, forKey: "readlast.v1") }
     }
@@ -327,7 +328,24 @@ final class ReadStore: ObservableObject {
         read = [:]; last = [:]
         UserDefaults.standard.removeObject(forKey: "read.v1")
         UserDefaults.standard.removeObject(forKey: "readlast.v1")
+        EcosystemSync.shared.libraryChanged()
     }
+    /// Import distinct opened chapters without inventing timestamps or adding activity counters.
+    func importEcosystem(_ updates: [(Int, Set<Int>?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = read, lastNext = last
+        for (key, ids) in updates {
+            let name = String(key)
+            if let ids { next[name] = ids }
+            else { next.removeValue(forKey: name); lastNext.removeValue(forKey: name) }
+        }
+        let bytes = try JSONEncoder().encode(next)
+        let lastBytes = try JSONEncoder().encode(lastNext)
+        UserDefaults.standard.set(bytes, forKey: "read.v1")
+        UserDefaults.standard.set(lastBytes, forKey: "readlast.v1")
+        read = next; last = lastNext
+    }
+
 }
 
 /// Где остановился читатель: глава и место внутри неё (страница манги или смещение в тексте ранобэ).

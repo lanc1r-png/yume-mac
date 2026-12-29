@@ -386,6 +386,7 @@ struct FullscreenPlayer: NSViewRepresentable {
 
 @MainActor
 final class PlayerViewModel: ObservableObject {
+    private let ecosystemReaderID = UUID()
     @Published var variants: [PlayableVariant] = []
     @Published var current: PlayableVariant?
     @Published var player: AVPlayer?
@@ -441,6 +442,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func load(episodeID: Int, site: LibSite) async {
+        EcosystemSync.shared.enterReader(ecosystemReaderID)
         let prevTitle = current?.title
         savePosition()
         revision = UUID()
@@ -909,6 +911,7 @@ final class PlayerViewModel: ObservableObject {
         if let o = quitObs { NotificationCenter.default.removeObserver(o); quitObs = nil }
         onNext = nil; onPrev = nil; onEnd = nil; onWatched = nil
         ProgressStore.shared.flush()
+        EcosystemSync.shared.leaveReader(ecosystemReaderID)
     }
 }
 

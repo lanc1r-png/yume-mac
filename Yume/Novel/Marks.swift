@@ -39,6 +39,8 @@ struct Bookmark: Codable, Identifiable {
     let snippet: String
     var note: String
     let created: Date
+    var mangaFraction: Double? = nil
+    var mangaSourcePage: Int? = nil
 }
 
 @MainActor
@@ -78,7 +80,22 @@ final class BookmarkStore: ObservableObject {
 
     private func save() {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        EcosystemSync.shared.libraryChanged()
     }
+    func importEcosystem(_ updates: [(UUID, Bookmark?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (id, value) in updates {
+            if let value {
+                if let index = next.firstIndex(where: { $0.id == id }) { next[index] = value }
+                else { next.append(value) }
+            } else { next.removeAll { $0.id == id } }
+        }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
+    }
+
 }
 
 struct Highlight: Codable, Identifiable {

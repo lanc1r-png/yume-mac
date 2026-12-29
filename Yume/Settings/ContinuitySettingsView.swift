@@ -18,6 +18,7 @@ private struct ContinuityExportDocument: FileDocument {
 
 @MainActor
 struct ContinuitySettingsView: View {
+    @ObservedObject private var ecosystem = EcosystemSync.shared
     private struct Preview {
         let url: URL
         let folder: Bool
@@ -94,6 +95,7 @@ struct ContinuitySettingsView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .disabled(ecosystem.enabled)
         .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : [.json],
                       allowsMultipleSelection: false) { result in
             do {

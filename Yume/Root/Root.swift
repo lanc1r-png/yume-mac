@@ -58,6 +58,9 @@ struct RootView: View {
             }
             if phase == .active { Task { await FavUpdater.refreshIfDue() } }
         }
+        .task(id: scenePhase) {
+            if scenePhase == .active && !MacLaunchSmoke.enabled { await EcosystemSync.shared.runActive() }
+        }
         .task {
             if MacLaunchSmoke.enabled {
                 await MacLaunchSmoke.probe(platform: platform, route: router.tab)
