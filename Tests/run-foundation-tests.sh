@@ -7,7 +7,17 @@ swiftc Yume/Core/OfflineFilePolicy.swift Yume/Core/BackupFormatPolicy.swift \
     Tests/FoundationTests.swift -o "$temp/foundation-tests"
 "$temp/foundation-tests"
 
-swiftc Yume/Core/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/network-tests"
+# Compile the same pure rules in the existing standalone regression suite.
+# An optional existing local checkout can supply the source offline; hash must match.
+revision="$(awk '$1 == "revision:" { print $2; exit }' project.yml)"
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+if [[ -n "${YUME_CORE_SOURCE:-}" ]]; then
+    cp "$YUME_CORE_SOURCE/CorePackage/Sources/YumeCore/SmartNetworkPolicy.swift" "$temp/SmartNetworkPolicy.swift"
+else
+    curl -fsSL --retry 2 "https://raw.githubusercontent.com/lanc1r-png/hehe-ios/$revision/CorePackage/Sources/YumeCore/SmartNetworkPolicy.swift" -o "$temp/SmartNetworkPolicy.swift"
+fi
+test "$(git hash-object "$temp/SmartNetworkPolicy.swift")" = "822a98b2d8d28aeec94a1c35a9bb0d387ee9556c"
+swiftc "$temp/SmartNetworkPolicy.swift" Yume/Core/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/network-tests"
 "$temp/network-tests"
 
 swiftc Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"

@@ -9,12 +9,11 @@
 - Offline integrity, smart downloads and backup archive fixes are inherited from the verified latest iOS base, not reimplemented. Widget entitlement, real provider responses, exact reproduction of residual download/comment and launch issues require device validation.
 ## 02 — first shared module
 - Root Swift package YumeCore, Foundation-only, portable WatchProgress model and update/time policy. Mac pins the same repository commit via XcodeGen; iOS consumes local package. Existing progress.v1 JSON remains readable (optional everFinished); no migration or remote transfer.
-- Scope intentionally limited to progress; network, reader, library and other shared modules are follow-up work. CloudKit/Handoff not enabled or assumed supported.
+- The shared package also contains SmartNetworkPolicy (Retry-After, GET eligibility, cache TTL/freshness, spacing and iOS background-slot policy). Identical pure rules extracted without changing either scheduler or transport. Reader, library and deeper engine extraction remain follow-up work. CloudKit/Handoff not enabled or assumed supported.
 ## Acceptance
 - Existing iOS regression runner plus SwiftPM XCTest; new cases for legacy JSON, rewatch, invalid numbers and corrupt storage. Check XcodeGen and full build on CI. No local Swift/Xcode available.
 - On actual iPhone/Mac, use independent backups; test rewatch, backward seeks, old resume, comments first/later batch under network failure and retry, offline files and restore. Verify widgets with actual signing profiles. Never remove working installations to test.
 - No production merge or release. Next: Stage 03 storage after owner accepts this increment.
 
 ## Mac integration
-- The package is pinned at d39112908676aafa84de2996780462b50f5a1b66. No dependency on a moving branch. This is the same WatchProgress model that iOS builds locally. XcodeGen resolves the public package; package-level tests live in iOS CI. The existing Mac core suites and existing release smoke workflow remain active.
-- Mac maintains its prior synchronous progress flush and restore guard. The original ad-hoc signing and bundle ID are unchanged. Mac build is not confirmed until the new workflow completes.
+- XcodeGen pins YumeCore at ce42bffa2bb334b405ddfb0ca6d255f1e86c1b89. Same progress and pure network policies as iOS, no scheduler or transport changes. The existing Mac standalone network regression runner uses the exact pinned policy source with Git blob hash verification; YUME_CORE_SOURCE can point to an existing matching checkout instead of fetching it. Package-level tests run in iOS CI. Mac compile, smoke and device validation pending.
