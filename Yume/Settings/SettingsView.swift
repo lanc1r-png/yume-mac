@@ -745,7 +745,7 @@ struct SettingsView: View {
         case .playback: playbackBlock
         case .downloads: downloadsBlock
         case .account: accountBlock; profileLookBlock
-        case .backup: backupWarning; backupBlock; dataBlock; resetBlock
+        case .backup: backupWarning; backupBlock; ContinuitySettingsView(); dataBlock; resetBlock
         case .advanced: devBlock; versionFooter
         }
     }
