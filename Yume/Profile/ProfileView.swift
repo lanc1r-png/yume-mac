@@ -25,6 +25,8 @@ struct ProfileView: View {
     @State private var spin = false
     @ObservedObject private var folderStyles = FolderStyles.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var opaqueProfile
+    @Environment(\.colorSchemeContrast) private var profileContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var collections = LibraryCollectionsStore.shared
     /// Основной цвет обложки (или аватарки): им подкрашены фон страницы и обводка аватарки
@@ -63,22 +65,22 @@ struct ProfileView: View {
         Image(systemName: icon)
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .background(Circle().fill(Color.black.opacity(0.28)))
-            .glassShape(Circle())
-            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
-            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+            .frame(width: MacDesign.mediaControl, height: MacDesign.mediaControl)
+            .macMediaChrome(Circle())
     }
 
     private func topButtons(_ u: ProfileUser) -> some View {
         HStack(spacing: 10) {
             Button { showLook = true } label: { glassCircle("pencil") }
                 .buttonStyle(.pressable)
+                .accessibilityLabel("Оформление профиля")
+                .help("Оформление профиля")
             // «Поделиться» сразу открывает системное окно со ссылкой на профиль на сайте (там есть и «Скопировать»).
             // Выход из аккаунта — в Настройках.
             if let link = URL(string: LibSite.current.referer + "ru/user/\(u.id)") {
                 ShareLink(item: link) { glassCircle("square.and.arrow.up") }
                     .buttonStyle(.pressable)
+                    .accessibilityLabel("Поделиться профилем")
             }
         }
         .padding(.top, topInset + 4)
@@ -280,8 +282,8 @@ struct ProfileView: View {
     }
 
     private var cardFill: AnyShapeStyle {
-        // светлая тема: белое стекло плотнее, тёмная — как было
-        scheme == .dark ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.white.opacity(0.72))
+        if opaqueProfile || profileContrast == .increased { return AnyShapeStyle(Color(nsColor: .windowBackgroundColor)) }
+        return scheme == .dark ? AnyShapeStyle(Theme.card) : AnyShapeStyle(Color.white.opacity(0.72))
     }
 
     private func folderIcon(_ name: String) -> String {

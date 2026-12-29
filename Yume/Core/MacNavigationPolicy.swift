@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
 /// Stable route IDs keep existing AppRouter / persisted debug preferences compatible.
 enum MacRoute: Int, CaseIterable {
@@ -55,41 +58,18 @@ enum MacNavigationPolicy {
 }
 
 enum AccentContrast {
-    static let defaultHex = "A87AFF"
-    static func normalized(_ raw: String) -> String {
-        var hex = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if hex.hasPrefix("#") { hex.removeFirst() }
-        guard hex.count == 6, hex.utf8.allSatisfy({
-            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
-        }) else { return defaultHex }
-        return hex.uppercased()
-    }
-
-    static func luminance(_ hex: String) -> Double {
-        let value = UInt32(normalized(hex), radix: 16) ?? 0xA87AFF
-        func linear(_ byte: UInt32) -> Double {
-            let channel = Double(byte) / 255
-            return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-        }
-        let r = linear((value >> 16) & 255)
-        let g = linear((value >> 8) & 255)
-        let b = linear(value & 255)
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
-    }
-
-    /// Choose the stronger of black and white for an opaque accent fill.
-    static func usesDarkText(_ hex: String) -> Bool {
-        let l = luminance(hex)
-        return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05)
-    }
+    static let defaultHex = YumeDesignTokens.accentDefault
+    static func normalized(_ raw: String) -> String { YumeDesignTokens.accent(raw) }
+    static func luminance(_ hex: String) -> Double { YumeDesignTokens.luminance(hex: hex) }
+    static func usesDarkText(_ hex: String) -> Bool { YumeDesignTokens.darkInk(luminance(hex)) }
 }
 
 /// Geometry for the home dashboard; the available detail pane, not the
 /// physical display, controls columns and margins.
 struct DesktopHomeLayout {
     static let maxPageWidth: Double = 1320
-    static let posterGap: Double = 14
-    static let historyGap: Double = 12
+    static let posterGap = YumeDesignTokens.gridGap
+    static let historyGap = YumeDesignTokens.desktopCardGap
 
     let pageWidth: Double
     let inset: Double
@@ -103,14 +83,15 @@ struct DesktopHomeLayout {
     }
 
     var posterColumns: Int {
-        max(1, min(7, Int((contentWidth + Self.posterGap) / (138 + Self.posterGap))))
+        YumeDesignTokens.columns(width: contentWidth, minimum: 138, gap: Self.posterGap, maximum: 7)
     }
     var posterWidth: Double {
         (contentWidth - Double(posterColumns - 1) * Self.posterGap) / Double(posterColumns)
     }
     var historyColumns: Int {
-        max(1, min(3, Int((contentWidth + Self.historyGap) / (300 + Self.historyGap))))
+        YumeDesignTokens.columns(width: contentWidth, minimum: 300, gap: Self.historyGap, maximum: 3)
     }
+    var discoveryColumns: Int { YumeDesignTokens.discoveryColumns(contentWidth: contentWidth) }
     var splitFeatured: Bool { contentWidth >= 780 }
     var splitRankings: Bool { contentWidth >= 860 }
 

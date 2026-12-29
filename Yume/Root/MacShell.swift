@@ -62,6 +62,7 @@ struct MacShell: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                     .accessibilityLabel("Платформа")
+                    .accessibilityValue(active.title)
                     .help("Переключить платформу")
                 }
                 Section("Библиотека") {

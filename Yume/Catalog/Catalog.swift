@@ -546,8 +546,8 @@ struct AnimeCard: View {
         VStack(alignment: .leading, spacing: 8) {
             RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 800)
                 .aspectRatio(2/3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: MacDesign.posterRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: MacDesign.posterRadius, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
                 .overlay(alignment: .topTrailing) {
                     if let mark { UpdateMark(text: mark) }
                 }
@@ -557,16 +557,19 @@ struct AnimeCard: View {
                 .overlay(alignment: .bottomLeading) {
                     if showRating, let r = anime.rateAvg { RatingBadge(text: r, compact: true).padding(7) }
                 }
-            if let progress {
+            if let progress = MacDesign.progress(progress) {
                 // тонкая полоска прогресса под обложкой
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.primary.opacity(0.12))
                         Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.accent2], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(4, g.size.width * min(max(progress, 0), 1)))
+                            .frame(width: g.size.width * progress)
                     }
                 }
                 .frame(height: 3)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Позиция")
+                .accessibilityValue("\(Int(progress * 100))%")
                 .padding(.horizontal, 4)
                 .padding(.top, -2)
             }
@@ -578,8 +581,8 @@ struct AnimeCard: View {
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
         }
