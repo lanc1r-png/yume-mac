@@ -12,7 +12,11 @@ final class ConnectPublisher: ObservableObject {
     private let scopeKey = "yume.connect.scope.v1"
     private let deviceKey = "yume.connect.device.v1"
     private let enabledKey = "yume.connect.enabled.v1"
+    private let localKey = "yume.connect.localFolder.v1"
     @Published private(set) var hasFolder = false
+    @Published private(set) var localFolder = false
+    @Published private(set) var hubFailed = false
+    @Published private(set) var localFileURL: URL?
     @Published private(set) var enabled = false
     @Published private(set) var busy = false
     @Published private(set) var message = ""
@@ -21,7 +25,8 @@ final class ConnectPublisher: ObservableObject {
     private var cleared = false
 
     private init() {
-        hasFolder = defaults.data(forKey: bookmarkKey) != nil
+        localFolder = defaults.bool(forKey: localKey)
+        hasFolder = localFolder || defaults.data(forKey: bookmarkKey) != nil
         enabled = hasFolder && defaults.bool(forKey: enabledKey)
     }
     var permitted: Bool {
@@ -34,26 +39,83 @@ final class ConnectPublisher: ObservableObject {
         guard !hasFolder, !busy else { throw ConnectError.unavailable }
         let scope = try ContinuityBridge.scope()
         let bookmark = try ConnectFiles.bookmark(for: folder)
-        // Different from sync identity: a fresh installation-specific publisher.
-        defaults.set(UUID().uuidString, forKey: deviceKey)
-        defaults.set(scope, forKey: scopeKey)
-        defaults.set(bookmark, forKey: bookmarkKey)
-        defaults.set(true, forKey: enabledKey)
-        hasFolder = true; enabled = true; cleared = false; lastAttempt = .distantPast
-        message = "Папка подключена. Разрешена только ограниченная сводка Yume Connect."
+        configure(scope: scope, bookmark: bookmark, local: false)
     }
 
-    private func selection() throws -> (Data, UUID, String) {
-        guard let bookmark = defaults.data(forKey: bookmarkKey), let id = device,
-              let scope = defaults.string(forKey: scopeKey) else { throw ConnectError.unavailable }
-        return (bookmark, id, scope)
+    /// The app's own Documents folder needs no picker or persisted external grant.
+    func connectLocal() throws {
+        guard !hasFolder, !busy else { throw ConnectError.unavailable }
+        let scope = try ContinuityBridge.scope()
+        _ = try HubLocalFiles.folder(documents: BackupManager.autoURL.deletingLastPathComponent(), kind: .connect, create: true)
+        configure(scope: scope, bookmark: nil, local: true)
     }
+
+    private func configure(scope: String, bookmark: Data?, local: Bool) {
+        defaults.set(UUID().uuidString, forKey: deviceKey)
+        defaults.set(scope, forKey: scopeKey)
+        if let bookmark { defaults.set(bookmark, forKey: bookmarkKey) }
+        else { defaults.removeObject(forKey: bookmarkKey) }
+        defaults.set(local, forKey: localKey)
+        defaults.set(true, forKey: enabledKey)
+        hasFolder = true; enabled = true; localFolder = local
+        hubFailed = false; localFileURL = nil; lastPublished = nil
+        cleared = false; lastAttempt = .distantPast
+        message = local ? "Локальная папка Yume подключена. Автоматического обмена с другими устройствами нет."
+            : "Папка подключена. Разрешена только ограниченная сводка Yume Connect."
+    }
+
+    private enum Destination: Sendable {
+        case bookmark(Data), local(URL)
+        nonisolated func folder() throws -> URL {
+            switch self {
+            case .bookmark(let data): return try ConnectFiles.folder(for: data)
+            case .local(let documents): return try HubLocalFiles.folder(documents: documents, kind: .connect)
+            }
+        }
+    }
+
+    private func selection() throws -> (Destination, UUID, String) {
+        guard let id = device, let scope = defaults.string(forKey: scopeKey) else { throw ConnectError.unavailable }
+        if localFolder { return (.local(BackupManager.autoURL.deletingLastPathComponent()), id, scope) }
+        guard let bookmark = defaults.data(forKey: bookmarkKey) else { throw ConnectError.unavailable }
+        return (.bookmark(bookmark), id, scope)
+    }
+
     private func revoke() async throws {
-        let (bookmark, id, scope) = try selection()
+        let (destination, id, scope) = try selection()
         try await Task.detached(priority: .utility) {
-            let folder = try ConnectFiles.folder(for: bookmark)
-            try ConnectFiles.revoke(deviceID: id, scope: scope, from: folder)
+            try ConnectFiles.revoke(deviceID: id, scope: scope, from: destination.folder())
         }.value
+    }
+
+    private func forgetMetadata() {
+        for key in [bookmarkKey, scopeKey, deviceKey, enabledKey, localKey] { defaults.removeObject(forKey: key) }
+        enabled = false; hasFolder = false; localFolder = false; cleared = true
+        hubFailed = false; lastPublished = nil; localFileURL = nil
+    }
+
+    /// Only after publication is disabled and caller explicitly confirms
+    /// that an unreachable file can remain in the old folder.
+    func forgetUnreachableConnection() {
+        guard hasFolder, !enabled, !busy else { return }
+        forgetMetadata()
+        message = "Подключение забыто. Ранее опубликованный файл мог остаться в старой папке."
+    }
+
+    func inspectFolder() async -> HubFolderCheck {
+        guard hasFolder else { return .notConfigured }
+        guard permitted else { return .blocked }
+        guard !busy else { return .busy }
+        do {
+            let (destination, id, scope) = try selection()
+            let remote = try await Task.detached(priority: .utility) {
+                try ConnectFiles.readFolder(destination.folder())
+            }.value
+            guard !Task.isCancelled, permitted, device == id, defaults.string(forKey: scopeKey) == scope else { return .blocked }
+            guard !busy else { return .busy }
+            guard remote.allSatisfy({ $0.scope == scope }) else { return .unavailable }
+            return .readable(remote.count)
+        } catch { return .unavailable }
     }
 
     func disconnect() async {
@@ -61,13 +123,13 @@ final class ConnectPublisher: ObservableObject {
         busy = true; defer { busy = false }
         enabled = false
         defaults.set(false, forKey: enabledKey)
-        lastPublished = nil
+        lastPublished = nil; localFileURL = nil
         do {
             try await revoke()
-            for key in [bookmarkKey, scopeKey, deviceKey, enabledKey] { defaults.removeObject(forKey: key) }
-            hasFolder = false; cleared = true
+            forgetMetadata()
             message = "Connect отключён. Файл этого устройства удалён из выбранной папки."
         } catch {
+            hubFailed = true
             message = "Публикация выключена, но файл удалить не удалось. Повторите удаление или удалите его в личной папке вручную."
         }
     }
@@ -77,10 +139,10 @@ final class ConnectPublisher: ObservableObject {
         guard !Task.isCancelled else { return }
         lastAttempt = Date(); busy = true; defer { busy = false }
         if !permitted {
-            lastPublished = nil
+            lastPublished = nil; localFileURL = nil
             guard !cleared else { return }
-            do { try await revoke(); cleared = true; message = "Connect приостановлен (аккаунт, приватность или восстановление)." }
-            catch { message = "Connect приостановлен. Старый файл пока не удалось удалить." }
+            do { try await revoke(); cleared = true; hubFailed = false; message = "Connect приостановлен (аккаунт, приватность или восстановление)." }
+            catch { hubFailed = true; message = "Connect приостановлен. Старый файл пока не удалось удалить." }
             return
         }
         guard allowData else {
@@ -88,25 +150,35 @@ final class ConnectPublisher: ObservableObject {
             return
         }
         do {
-            let (bookmark, id, scope) = try selection()
+            let (destination, id, scope) = try selection()
             let snapshot = try Self.snapshot(device: id, scope: scope)
             cleared = false
             guard permitted, !Task.isCancelled else { return }
-            try await Task.detached(priority: .utility) {
-                try ConnectFiles.publish(snapshot, to: ConnectFiles.folder(for: bookmark))
+            let file = try await Task.detached(priority: .utility) {
+                let folder = try destination.folder()
+                let file = folder.appendingPathComponent("Yume-Connect-" + id.uuidString + ".json")
+                if case .local = destination {
+                    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) == nil else { throw ConnectError.invalid }
+                    if FileManager.default.fileExists(atPath: file.path) { try HubLocalFiles.safeFile(file, maximum: ConnectSnapshot.maxBytes) }
+                }
+                try ConnectFiles.publish(snapshot, to: folder)
+                if case .local = destination { try HubLocalFiles.safeFile(file, maximum: ConnectSnapshot.maxBytes) }
+                return file
             }.value
             // A privacy/account transition can occur during coordinated file I/O.
             if !permitted {
-                lastPublished = nil
+                lastPublished = nil; localFileURL = nil
                 try await revoke()
-                cleared = true
+                cleared = true; hubFailed = false
                 message = "Connect приостановлен."
                 return
             }
             cleared = false
-            lastPublished = Date()
-            message = "Сводка обновлена."
+            lastPublished = Date(); hubFailed = false
+            localFileURL = localFolder ? file : nil
+            message = localFolder ? "Локальная сводка обновлена. Передайте файл вручную, если нужно." : "Сводка обновлена."
         } catch {
+            hubFailed = true; localFileURL = nil
             message = "Не удалось обновить Connect: " + error.localizedDescription
         }
     }

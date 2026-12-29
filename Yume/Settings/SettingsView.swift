@@ -748,7 +748,8 @@ struct SettingsView: View {
         case .playback: playbackBlock
         case .downloads: downloadsBlock
         case .account: accountBlock; profileLookBlock
-        case .backup: backupWarning; backupBlock; EcosystemSettingsPanel(); ConnectSettingsPanel(); ContinuitySettingsView(); dataBlock; resetBlock
+        case .ecosystem: EcosystemHubView()
+        case .backup: backupWarning; backupBlock; dataBlock; resetBlock
         case .advanced: devBlock; versionFooter
         }
     }

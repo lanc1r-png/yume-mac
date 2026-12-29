@@ -26,7 +26,13 @@ else
     curl -fsSL --retry 2 "https://raw.githubusercontent.com/lanc1r-png/hehe-ios/$revision/CorePackage/Sources/YumeCore/DesignTokens.swift" -o "$temp/DesignTokens.swift"
 fi
 test "$(git hash-object "$temp/DesignTokens.swift")" = "daa98c44da64b033dd9a63aa821d5b1e4f20f73b"
-swiftc "$temp/DesignTokens.swift" Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"
+if [[ -n "${YUME_CORE_SOURCE:-}" ]]; then
+    cp "$YUME_CORE_SOURCE/CorePackage/Sources/YumeCore/HubPolicy.swift" "$temp/HubPolicy.swift"
+else
+    curl -fsSL --retry 2 "https://raw.githubusercontent.com/lanc1r-png/hehe-ios/$revision/CorePackage/Sources/YumeCore/HubPolicy.swift" -o "$temp/HubPolicy.swift"
+fi
+test "$(git hash-object "$temp/HubPolicy.swift")" = "24ba8f16a6a51d0916fc8b2162c978f0a47fdea5"
+swiftc "$temp/DesignTokens.swift" "$temp/HubPolicy.swift" Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"
 "$temp/design-tests"
 
 swiftc Yume/Core/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$temp/search-tests"

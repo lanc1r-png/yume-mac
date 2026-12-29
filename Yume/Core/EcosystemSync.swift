@@ -16,6 +16,11 @@ final class EcosystemSync: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var lastSuccess: Date?
     @Published private(set) var devices = 0
+    @Published private(set) var deviceFiles: [HubDeviceFile] = []
+    @Published private(set) var deviceScanAt: Date?
+    @Published private(set) var ownDeviceID: UUID?
+    @Published private(set) var hubFailed = false
+    @Published private(set) var mediaActive = false
     @Published private(set) var conflicts = 0
     @Published private(set) var mergedOpenedChapters: Int? = nil
     @Published private(set) var pendingDeletions: [LibrarySyncRecord] = []
@@ -55,6 +60,7 @@ final class EcosystemSync: ObservableObject {
         enabled = true; libraryEnabled = includeLibrary
         retryAt = .distantPast; failures = 0; lastSuccess = nil
         recent = []; pendingDeletions = []; conflicts = 0; devices = 0; mergedOpenedChapters = nil
+        deviceFiles = []; deviceScanAt = nil; ownDeviceID = nil; hubFailed = false
         message = "Папка подключена. Первый обмен выполняется при активном приложении."
         requestSoon()
     }
@@ -67,6 +73,7 @@ final class EcosystemSync: ObservableObject {
         defaults.removeObject(forKey: libraryKey)
         enabled = false; libraryEnabled = false; recent = []; pendingDeletions = []
         devices = 0; conflicts = 0; lastSuccess = nil; resumeRequest = nil; mergedOpenedChapters = nil
+        deviceFiles = []; deviceScanAt = nil; ownDeviceID = nil; hubFailed = false
         message = "Автообмен выключен. Ранее опубликованные файлы оставлены в выбранной папке."
     }
 
@@ -84,9 +91,10 @@ final class EcosystemSync: ObservableObject {
         resumeRequest = local
     }
 
-    func enterReader(_ id: UUID) { readers.insert(id) }
+    func enterReader(_ id: UUID) { readers.insert(id); mediaActive = !readers.isEmpty }
     func leaveReader(_ id: UUID) {
         readers.remove(id)
+        mediaActive = !readers.isEmpty
         if readers.isEmpty { requestSoon() }
     }
 
@@ -103,7 +111,7 @@ final class EcosystemSync: ObservableObject {
                 _ = try self.observe(scope)
                 if before != self.defaults.data(forKey: self.ledgerKey(scope)) { self.requestSoon() }
             }
-            catch { self.message = error.localizedDescription }
+            catch { self.hubFailed = true; self.message = error.localizedDescription }
         }
     }
 
@@ -204,7 +212,7 @@ final class EcosystemSync: ObservableObject {
                 }
             }
             conflicts = plan.conflicts + (libraryPlan?.conflicts ?? 0)
-            devices = remote.count
+            recordDeviceScan(remote, own: own)
             if let approved, approved != removals {
                 message = "Список удалений изменился. Проверьте его и подтвердите заново."
                 return
@@ -244,10 +252,11 @@ final class EcosystemSync: ObservableObject {
             guard stamp == generation, readers.isEmpty, try ContinuityBridge.scope() == account else { return }
             try await Task.detached(priority: .utility) { try EcosystemFiles.publish(envelope, to: folder) }.value
             guard stamp == generation else { return }
-            lastSuccess = Date(); failures = 0; retryAt = Date().addingTimeInterval(60)
+            lastSuccess = Date(); hubFailed = false; failures = 0; retryAt = Date().addingTimeInterval(60)
             message = "Обмен завершён. Прогресс: \(progressApplied), библиотека: \(libraryApplied)."
         } catch {
             guard stamp == generation else { return }
+            hubFailed = true
             failures = min(failures + 1, 5)
             retryAt = Date().addingTimeInterval(Double(failures * 60))
             message = "Обмен не завершён: " + error.localizedDescription
@@ -255,6 +264,37 @@ final class EcosystemSync: ObservableObject {
                 message += " Локально применено: \(progressApplied + libraryApplied)."
             }
         }
+    }
+
+    private func recordDeviceScan(_ remote: [EcosystemEnvelope], own: UUID) {
+        ownDeviceID = own
+        deviceFiles = HubDeviceFile.project(remote.map {
+            .init(id: $0.progress.deviceID, publishedAt: $0.progress.created,
+                  progressCount: $0.progress.records.count, includesLibrary: $0.library != nil)
+        }, excluding: own)
+        devices = deviceFiles.count
+        deviceScanAt = Date()
+    }
+
+    /// Read-only diagnostic. Does not merge, publish, mutate ledger or enable sharing.
+    func inspectFolder() async -> HubFolderCheck {
+        guard enabled else { return .notConfigured }
+        guard readableScope else { return .blocked }
+        guard !busy else { return .busy }
+        let stamp = generation
+        do {
+            let account = try ContinuityBridge.scope()
+            guard let bookmark = defaults.data(forKey: bookmarkKey) else { return .unavailable }
+            let own = ContinuityBridge.deviceID(for: account)
+            let remote = try await Task.detached(priority: .utility) {
+                try EcosystemFiles.readFolder(EcosystemFiles.folder(for: bookmark), excluding: own)
+            }.value
+            guard !Task.isCancelled, stamp == generation, enabled, readableScope, try ContinuityBridge.scope() == account else { return .blocked }
+            guard !busy else { return .busy }
+            guard remote.allSatisfy({ $0.progress.accountScope == account }) else { return .unavailable }
+            recordDeviceScan(remote, own: own)
+            return .readable(remote.count)
+        } catch { return .unavailable }
     }
 
     func open(_ record: ContinuityRecord) {
