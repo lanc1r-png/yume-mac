@@ -1,4 +1,4 @@
-name: Build and verify Yume Mac 2.0
+name: Build and verify Yume Mac 3.0 Beta
 on:
   push:
     branches-ignore:
@@ -43,10 +43,10 @@ jobs:
       - name: Upload installable release candidate
         uses: actions/upload-artifact@v4
         with:
-          name: Yume-Mac-2.0-RC
+          name: Yume-Mac-3.0-Beta
           path: |
-            Yume-Mac-2.0-RC.zip
-            Yume-Mac-2.0-RC.zip.sha256
+            Yume-Mac-3.0-Beta.zip
+            Yume-Mac-3.0-Beta.zip.sha256
             release-build-info.txt
           if-no-files-found: error
       - name: Upload diagnostics
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: Yume-Mac-2.0-RC
+          name: Yume-Mac-3.0-Beta
       - name: Publish main build, without deleting previous release first
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,10 +78,10 @@ jobs:
           set -euo pipefail
           tag="mac-${GITHUB_SHA:0:12}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" Yume-Mac-2.0-RC.zip Yume-Mac-2.0-RC.zip.sha256 release-build-info.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" Yume-Mac-3.0-Beta.zip Yume-Mac-3.0-Beta.zip.sha256 release-build-info.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" Yume-Mac-2.0-RC.zip Yume-Mac-2.0-RC.zip.sha256 release-build-info.txt \
-              --repo "$GITHUB_REPOSITORY" --title "Yume Mac 2.0 — ${GITHUB_SHA:0:7}" \
+            gh release create "$tag" Yume-Mac-3.0-Beta.zip Yume-Mac-3.0-Beta.zip.sha256 release-build-info.txt \
+              --repo "$GITHUB_REPOSITORY" --title "Yume Mac 3.0 Beta — ${GITHUB_SHA:0:7}" \
               --notes "Ad-hoc signed release candidate. See build information and SHA-256." \
               --target "$GITHUB_SHA" --prerelease
           fi

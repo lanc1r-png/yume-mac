@@ -23,3 +23,5 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - 2026-12-29 · ecosystem3/14-hub: new searchable native Ecosystem Hub, common observed status and device-file metadata, diagnostics and local Documents fallback. Existing native sync/backup formats and signing retained. Shared package pin Stage 14; see YUME_3_HUB.md. No live bridge deployment, merge or final release. Stage 13 Mac CI passed; Stage 14 CI/device QA pending.
 
 - Stage 14 shared package pin: 7ce151e592a732e5213129845a8a69264d40c218.
+
+- 2026-12-29 · Stage 15 ecosystem3/15-beta based on #16. Pin project.yml to c23e9a689c5051d1c6da97ed8767ab921abaa1fb with Connect quiet refresh and device cap. Version 3.0 build 300 checked in ci/package-mac.sh and matching workflow artifact names. Native build, launch smoke and device handoff to verify. No main merge.
