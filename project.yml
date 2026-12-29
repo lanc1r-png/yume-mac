@@ -3,11 +3,17 @@ options:
   bundleIdPrefix: com.example
   deploymentTarget:
     macOS: "14.0"
+packages:
+  YumeCore:
+    url: https://github.com/lanc1r-png/hehe-ios.git
+    revision: ce42bffa2bb334b405ddfb0ca6d255f1e86c1b89
 targets:
   Yume:
     type: application
     platform: macOS
     sources: [Yume]
+    dependencies:
+      - package: YumeCore
     settings:
       base:
         PRODUCT_NAME: Yume

@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 import AVKit
 import AVFoundation
 import Foundation
@@ -15,42 +16,32 @@ import AppKit
 #endif
 
 // MARK: - Прогресс просмотра
-struct WatchProgress: Codable {
-    var position: Double
-    var duration: Double
-    var updated: Date
-    var everFinished: Bool? = nil
-    var finished: Bool { everFinished == true || (duration > 0 && position / duration > 0.92) }
-}
+typealias WatchProgress = YumeCore.WatchProgress
 
 @MainActor
 final class ProgressStore: ObservableObject {
     static let shared = ProgressStore()
     private(set) var items: [String: WatchProgress] = [:]
     private let key = "progress.v1"
+    private var writesBlocked = false
 
     init() {
-        if let d = UserDefaults.standard.data(forKey: key),
-           let v = try? JSONDecoder().decode([String: WatchProgress].self, from: d) {
-            items = v
+        if let d = UserDefaults.standard.data(forKey: key) {
+            do {
+                items = try JSONDecoder().decode([String: WatchProgress].self, from: d)
+            } catch {
+                // Keep undecodable legacy history untouched until an explicit reset.
+                writesBlocked = true
+            }
         }
-        prune()
-    }
-
-    /// Убирает брошенный прогресс: недосмотренные серии, которые не открывались больше года.
-    /// Досмотренные остаются — по ним рисуются галочки «Просмотрено» и считается статистика.
-    private func prune() {
-        let cutoff = Date().addingTimeInterval(-365 * 24 * 3600)
-        let before = items.count
-        items = items.filter { $0.value.finished || $0.value.updated > cutoff }
-        if items.count != before, let d = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(d, forKey: key)
-        }
+        // Do not automatically delete old resume positions before cross-device migration.
     }
 
     func clear() {
         objectWillChange.send()
-        items = [:]; dirty = false
+        writesBlocked = false
+        dirty = false
+        items = [:]
         UserDefaults.standard.removeObject(forKey: key)
     }
 
@@ -67,12 +58,9 @@ final class ProgressStore: ObservableObject {
 
     func update(_ id: Int, position: Double, duration: Double) {
         let old = items[String(id)]
-        let validDuration = duration.isFinite && duration > 0 ? duration : (old?.duration ?? 0)
-        guard let validPosition = DesktopPlaybackPolicy.position(position, duration: validDuration) else { return }
-        var new = WatchProgress(position: validPosition, duration: validDuration, updated: Date())
-        new.everFinished = old?.finished == true || new.finished
+        guard let new = WatchProgress.updating(old, position: position, duration: duration) else { return }
         // перерисовываем экраны только при заметных изменениях, а не каждые 5 секунд
-        if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - position) >= 30 {
+        if old == nil || old?.finished != new.finished || abs((old?.position ?? 0) - new.position) >= 30 {
             objectWillChange.send()
         }
         items[String(id)] = new
@@ -90,7 +78,7 @@ final class ProgressStore: ObservableObject {
 
     /// Записывает накопленное на диск (вызывается при сворачивании и выходе из плеера).
     func flush() {
-        guard dirty, !BackupManager.didRestore else { return }
+        guard dirty, !writesBlocked, !BackupManager.didRestore else { return }
         if let d = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(d, forKey: key)
             dirty = false
@@ -99,8 +87,4 @@ final class ProgressStore: ObservableObject {
     }
 }
 
-func formatTime(_ t: Double) -> String {
-    let s = Int(t.isFinite ? min(max(t, 0), 31_536_000) : 0)
-    let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
-    return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
-}
+func formatTime(_ t: Double) -> String { WatchProgress.timeLabel(t) }
