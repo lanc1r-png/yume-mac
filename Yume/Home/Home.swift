@@ -769,27 +769,8 @@ private struct HomeResumeSnapshot {
 
 private struct HomeSurface: ViewModifier {
     var featured = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
     func body(content: Content) -> some View {
-        content
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Theme.card)
-                    .overlay {
-                        if featured && contrast != .increased {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(LinearGradient(colors: [Theme.accent.opacity(0.13), .clear],
-                                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                    }
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(contrast == .increased ? 0.30 : 0.09), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
+        content.macContentPanel(featured: featured)
     }
 }
 
@@ -798,7 +779,7 @@ private struct HomeProgressLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let fraction = snapshot.fraction {
+            if let fraction = MacDesign.progress(snapshot.fraction) {
                 ProgressView(value: fraction)
                     .tint(Theme.accent)
                     .controlSize(.small)
@@ -833,7 +814,7 @@ private struct HomeResumeFeature: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(site.isBook ? "Продолжить читать" : "Продолжить смотреть")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(.secondary)
                 Text(item.anime.cardTitle)
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
@@ -884,7 +865,7 @@ private struct HomeDailyFeature: View {
             VStack(alignment: .leading, spacing: 7) {
                 Label("Выбор дня", systemImage: "sparkles")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(.secondary)
                 Text(anime.cardTitle)
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
@@ -1140,7 +1121,49 @@ struct HomeView: View {
         return (matches, titles, known, hidden)
     }
 
-    @ViewBuilder private var discoveryShelf: some View {
+    private var discoveryPicker: some View {
+        Picker("Подборка", selection: $discoveryMode) {
+            Text("Баланс").tag(DiscoveryMode.balanced)
+            Text("По вкусу").tag(DiscoveryMode.familiar)
+            Text("Исследовать").tag(DiscoveryMode.explore)
+        }.pickerStyle(.segmented).frame(maxWidth: 320)
+    }
+
+    private func discoveryCard(_ match: DiscoveryMatch, anime: Anime) -> some View {
+        let reason = match.reasons.isEmpty ? "Знакомство с каталогом" : match.reasons.joined(separator: " · ")
+        return HStack(alignment: .center, spacing: 10) {
+            TitleLink(anime: anime) {
+                HStack(alignment: .center, spacing: 10) {
+                    RemoteImage(url: anime.posterURL ?? anime.imageURL, maxPixel: 300, referer: site.referer)
+                        .frame(width: 48, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(anime.cardTitle).font(.subheadline.weight(.semibold))
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+            }
+            .buttonStyle(.plain)
+            .help(anime.displayTitle + " · " + reason)
+            Button {
+                personalStore.setRecommendationHidden(anime.id, site: site, hidden: true)
+            } label: {
+                Image(systemName: "eye.slash").frame(width: 32, height: 36)
+            }
+            .buttonStyle(.borderless)
+            .help("Не интересно")
+            .accessibilityLabel("Не интересно: " + anime.displayTitle)
+        }.padding(10)
+            .frame(maxWidth: .infinity, minHeight: 94, alignment: .leading)
+            .macContentPanel()
+    }
+
+    @ViewBuilder private func discoveryShelf(_ layout: DesktopHomeLayout) -> some View {
         let pool = vm.popular + vm.top + vm.fresh + vm.newest
         if !site.isHentai && !pool.isEmpty {
             let projection = discoveryProjection(pool)
@@ -1148,47 +1171,36 @@ struct HomeView: View {
             let titles = projection.titles
             let known = projection.known
             let matches = projection.matches
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Для вас").font(.title3.bold())
-                    Spacer()
-                    Picker("Подборка", selection: $discoveryMode) {
-                        Text("Баланс").tag(DiscoveryMode.balanced)
-                        Text("По вкусу").tag(DiscoveryMode.familiar)
-                        Text("Новое").tag(DiscoveryMode.explore)
-                    }.pickerStyle(.segmented).frame(maxWidth: 280)
-                }
-                if !hidden.isEmpty {
-                    Menu("Скрытые · \(hidden.count)") {
-                        ForEach(hidden.sorted(), id: \.self) { id in
-                            Button((titles[id] ?? known[id])?.displayTitle ?? "Тайтл №\(id)") {
-                                personalStore.setRecommendationHidden(id, site: site, hidden: false)
+            let wide = layout.discoveryColumns > 1
+            let headerLayout = wide ? AnyLayout(HStackLayout(spacing: 10))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            VStack(alignment: .leading, spacing: MacDesign.cardGap) {
+                headerLayout {
+                    Text("Для вас").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                    if wide { Spacer(minLength: 0) }
+                    discoveryPicker
+                    if !hidden.isEmpty {
+                        Menu("Скрытые · \(hidden.count)") {
+                            ForEach(hidden.sorted(), id: \.self) { id in
+                                Button("Вернуть: " + ((titles[id] ?? known[id])?.displayTitle ?? "Тайтл №\(id)")) {
+                                    personalStore.setRecommendationHidden(id, site: site, hidden: false)
+                                }
                             }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .trailing)
+                        }.help("Вернуть скрытые рекомендации")
+                    }
                 }
                 if matches.isEmpty {
-                    Text("Нет новых подходящих тайтлов в загруженном каталоге.").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(matches) { match in
-                    if let anime = titles[match.id] {
-                        HStack(spacing: 12) {
-                            TitleLink(anime: anime) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    AnimeRow(anime: anime, light: true)
-                                    Text(match.reasons.isEmpty ? "Знакомство с каталогом" : match.reasons.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }.frame(maxWidth: .infinity, alignment: .leading)
-                            }.buttonStyle(.plain)
-                            Button {
-                                personalStore.setRecommendationHidden(anime.id, site: site, hidden: true)
-                            } label: { Image(systemName: "eye.slash") }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Не интересно: " + anime.displayTitle)
+                    Text("Нет новых подходящих тайтлов в загруженном каталоге.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: MacDesign.cardGap, alignment: .top),
+                                            count: layout.discoveryColumns), spacing: MacDesign.cardGap) {
+                        ForEach(matches) { match in
+                            if let anime = titles[match.id] { discoveryCard(match, anime: anime) }
                         }
                     }
                 }
-            }.padding(16).modifier(HomeSurface())
+            }
         }
     }
 
@@ -1410,7 +1422,7 @@ struct HomeView: View {
                         header
                         EcosystemHomeBanner(visibleSite: site.key)
                         if !history.items.isEmpty || todayPick != nil { featured(layout) }
-                        discoveryShelf
+                        discoveryShelf(layout)
                         historySection(layout)
                         if vm.error != nil { loadingNotice }
                         if !vm.fresh.isEmpty {

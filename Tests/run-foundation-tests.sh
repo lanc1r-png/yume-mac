@@ -20,7 +20,13 @@ test "$(git hash-object "$temp/SmartNetworkPolicy.swift")" = "822a98b2d8d28aeec9
 swiftc "$temp/SmartNetworkPolicy.swift" Yume/Core/SmartNetworkEngine.swift Tests/SmartNetworkEngineTests.swift -o "$temp/network-tests"
 "$temp/network-tests"
 
-swiftc Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"
+if [[ -n "${YUME_CORE_SOURCE:-}" ]]; then
+    cp "$YUME_CORE_SOURCE/CorePackage/Sources/YumeCore/DesignTokens.swift" "$temp/DesignTokens.swift"
+else
+    curl -fsSL --retry 2 "https://raw.githubusercontent.com/lanc1r-png/hehe-ios/$revision/CorePackage/Sources/YumeCore/DesignTokens.swift" -o "$temp/DesignTokens.swift"
+fi
+test "$(git hash-object "$temp/DesignTokens.swift")" = "daa98c44da64b033dd9a63aa821d5b1e4f20f73b"
+swiftc "$temp/DesignTokens.swift" Yume/Core/MacNavigationPolicy.swift Tests/MacDesignPolicyTests.swift -o "$temp/design-tests"
 "$temp/design-tests"
 
 swiftc Yume/Core/UniversalSearchPolicy.swift Tests/UniversalSearchTests.swift -o "$temp/search-tests"

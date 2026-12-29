@@ -177,8 +177,7 @@ struct SettingsView: View {
         VStack(spacing: 0) { content() }
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.09), lineWidth: 1))
+            .macContentPanel(radius: 12)
     }
 
     private func section<C: View>(_ title: String, tint: Color = SettingsTint.dev, footer: String? = nil,
@@ -701,9 +700,12 @@ struct SettingsView: View {
                                 Image(systemName: category.symbol).frame(width: 21)
                                 Text(category.title).multilineTextAlignment(.leading)
                                 Spacer(minLength: 1)
+                                if selectedSection == category {
+                                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                                }
                             }
                             .font(.subheadline.weight(selectedSection == category ? .semibold : .regular))
-                            .foregroundStyle(selectedSection == category ? Theme.accent : Color.primary)
+                            .foregroundStyle(Color.primary)
                             .padding(.horizontal, 10).padding(.vertical, 9)
                             .background(selectedSection == category ? Theme.accent.opacity(0.13) : Color.clear,
                                         in: RoundedRectangle(cornerRadius: 8))

@@ -683,6 +683,8 @@ struct MangaReaderView: View {
             .padding(.horizontal, 16)
             .frame(maxWidth: 360, minHeight: 46, alignment: .leading)
             .readerChrome(Capsule())
+            .help(novel.displayTitle)
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             HStack(spacing: 0) {
                 if vertical {
@@ -717,9 +719,13 @@ struct MangaReaderView: View {
                     Image(systemName: "slider.horizontal.3")
                         .frame(width: 42, height: 46)
                 }
+                .help("Настройки читалки")
+                .accessibilityLabel("Настройки читалки")
                 Button { showChapters = true } label: {
                     Image(systemName: "list.bullet").frame(width: 42, height: 46)
                 }
+                .help("Список глав")
+                .accessibilityLabel("Список глав")
             }
             .padding(.horizontal, 4)
             .readerChrome(Capsule())
@@ -1310,12 +1316,7 @@ struct MangaReaderView: View {
 
 private extension View {
     func readerChrome<S: InsettableShape>(_ shape: S) -> some View {
-        background(Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.97), in: shape)
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+        macMediaChrome(shape)
     }
 }
 

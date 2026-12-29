@@ -13,3 +13,5 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - 2026-12-29: ecosystem3/09-11-intelligence-offline-engines uses shared discovery, offline-work and media-continuity policies. Native Home discovery shelf, bounded persistent local chapter queue (explicit restart resume, source and account scoped), quota pause without automatic deletion, shared player/reader rules. No file migration or remote media sync. CI/device validation pending; no merge or release.
 
 - Shared package revision for this branch: 805c2e13ca45beec186410c82dd4e5199d1ed119.
+
+- 2026-12-29: ecosystem3/12-design: shared semantic tokens from iOS revision bad34ed3fd36a66094f62e146a68747e6f38372b. Native split navigation retained; responsive discovery grid, unified neutral content surfaces, readable selected Settings rows, catalog/profile refinements and native macOS 26 media glass with opaque fallback. No reader geometry, media logic, data, merge or release changes. CI/visual acceptance pending. See YUME_3_DESIGN.md.

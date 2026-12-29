@@ -1026,14 +1026,7 @@ private struct AnimeTransportBar: View {
             .padding(.horizontal, 15).padding(.vertical, 9)
             .foregroundStyle(.white)
             .tint(.white)
-            .environment(\.colorScheme, .dark)
-            .background(Color(red: 0.075, green: 0.075, blue: 0.09).opacity(0.94),
-                        in: RoundedRectangle(cornerRadius: 16))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+            .macMediaChrome(RoundedRectangle(cornerRadius: MacDesign.panelRadius, style: .continuous))
         }
         .frame(maxWidth: 760)
         .onHover { windowState.hover("transport", $0) }
