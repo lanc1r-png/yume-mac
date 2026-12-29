@@ -70,6 +70,20 @@ final class EcosystemSync: ObservableObject {
         message = "Автообмен выключен. Ранее опубликованные файлы оставлены в выбранной папке."
     }
 
+    var canPublishConnect: Bool { readers.isEmpty }
+
+    /// Confirmed by the UI; always resolve the local current part again.
+    func openConnect(_ request: ContinuityRecord) {
+        guard readers.isEmpty, let site = ConnectSite(rawValue: request.key.site.rawValue),
+              let local = ConnectPublisher.shared.resolve(.init(key: .init(site: site, titleID: request.key.titleID), partID: request.partID)) else {
+            AppRouter.shared.toast = "Данные Connect недоступны. Синхронизируйте Yume и закройте ридер."
+            return
+        }
+        claimedResume = nil
+        ContinuityBridge.showHome(local.key.site)
+        resumeRequest = local
+    }
+
     func enterReader(_ id: UUID) { readers.insert(id) }
     func leaveReader(_ id: UUID) {
         readers.remove(id)
@@ -111,6 +125,7 @@ final class EcosystemSync: ObservableObject {
         defer { activeScenes.remove(scene) }
         while !Task.isCancelled {
             await sync()
+            await ConnectPublisher.shared.publishIfDue(allowData: readers.isEmpty)
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
         }
     }

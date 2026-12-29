@@ -1,4 +1,5 @@
 import SwiftUI
+import YumeCore
 import AVKit
 import AVFoundation
 import Foundation
@@ -20,6 +21,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var router = AppRouter.shared
     @State private var newBadge = 0
+    @State private var connectRequest: ContinuityRecord?
+    @State private var showConnectResume = false
     @State private var showFound = false
     @State private var showDone = false
     @State private var foundText = ""
@@ -41,6 +44,24 @@ struct RootView: View {
     var body: some View {
         MacShell(selection: $router.tab, platform: $platform, newBadge: newBadge)
         .overlay(alignment: .top) { RateLimitBanner() }
+        .onOpenURL { url in
+            if url.scheme == "yume-connect" {
+                guard EcosystemSync.shared.canPublishConnect, let route = ConnectResumeRoute(url),
+                      let record = ConnectPublisher.shared.resolve(route) else {
+                    router.toast = "Позиция Connect недоступна на этом устройстве."
+                    return
+                }
+                connectRequest = record
+                showConnectResume = true
+                return
+            }
+        }
+        .confirmationDialog("Продолжить в Yume?", isPresented: $showConnectResume, titleVisibility: .visible, presenting: connectRequest) { record in
+            Button("Продолжить") { EcosystemSync.shared.openConnect(record); connectRequest = nil }
+            Button("Отмена", role: .cancel) { connectRequest = nil }
+        } message: { record in
+            Text(record.title + " · " + record.partLabel)
+        }
         .onChange(of: platform, initial: true) { _, value in
             let normalized = MacNavigationPolicy.platform(value)
             if value != normalized.rawValue { platform = normalized.rawValue }
