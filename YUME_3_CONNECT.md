@@ -1,0 +1,29 @@
+# Yume 3.0 • 13 — Yume Connect
+
+## Architecture
+- Independent opt-in publisher in Settings › Backup › Yume Connect on iOS and Mac. Select a dedicated private folder (not the full Yume Sync/backup folder). Each installation publishes only its `Yume-Connect-<UUID>.json` using NSFileCoordinator and atomic replacement. Use the same account and folder across devices (iCloud Drive is optional). No new signing entitlement, networking, credentials, push or server.
+- V1 typed, 192 KiB maximum, 12 device files, 120 favorites (prioritise updates), 12 resume positions. Includes title names, public platform namespace/IDs, local status, cached update counters and check time, recent part labels/percent, timestamps and existing compatibility account scope (hash or guest, not a credential). No raw user ID, source/media URLs, notes, snippets, downloads or private-source records. Plaintext, not authentication/encryption. Select a trusted private folder only. The snapshot is a bounded projection, not a backup or full library.
+- Consent default off. During a reader/player session publishing is deferred; the active foreground sync loop refreshes approximately once/minute after sync and checks existing account/privacy/restore gates. Connect is independent of auto-sync activation. Disconnect disables publication immediately and attempts to remove this installation's file only; on failure UI offers retry. Privacy/account change attempts revocation on next active pass (and rechecks after async publish); existing copies/caches/other devices cannot be remotely revoked. Other devices have their own opt-in. Prefer disabling all publishers before changing accounts; old mixed-scope files are rejected.
+- Resume links are strict `yume-connect://resume/<site>/<titleID>/<partID>` identifiers (no arbitrary action, URL, path, slug, auth, or position). Yume must have Connect consent and that exact current native history part, show confirmation, and re-resolve before choosing the existing continue route. No external writes or auto-import; Yume Sync still owns device-to-device history. If the record has not synced to the destination yet, open Yume and sync first.
+- Nino Desktop: Settings › Yume Connect, separate explicit private-folder selection. Reads only matching Connect files, never raw sync files. Polls every 45 seconds while process is running. Uses the latest coherent snapshot (does not add counts or merge library across devices), rejects mixed accounts, displays age, disables remote resume and spontaneous release reactions after 15 minutes, hides data over 24 hours on refresh. New titles and first observation of each device set a release-count baseline; subsequent confirmed count increases with unread parts and recent checks can trigger existing dialogue policy. No replay on restart, mute, quiet, ghost, busy or stale mode. No provider requests. Mac update counts are cached count differences, while iOS has release identities; notifications may miss publication if older than freshness or count unchanged.
+- Suggestions are deterministic from known unread updates/plan list, not an external LLM or an invented new-content recommendation. The existing Yume Discovery engine remains separate; no additional network or AI subscription.
+
+## Telegram adapter
+`Tools/YumeConnect/yume_connect.py` is a local read-only command parser for an already verified owner. Commands:
+- /yume — summary
+- /yume_continue — recent reading/watching
+- /yume_updates — unread-count titles
+- /yume_library [active|planned|done|dropped] — bounded library view
+- /yume_recommend — known updates/planned suggestions
+
+Local example: `python3 Tools/YumeConnect/yume_connect.py "/path/to/private-connect-folder" /yume_updates`.
+Tests: `cd Tools/YumeConnect && python3 -m unittest -v`.
+Bridge integration: only after the existing verified owner check, call `handle_owner_command(text, configured_private_folder, owner_verified=True)`; send returned text as plain text using the authenticated existing response route. An unknown command or unverified caller returns None. Never pass a public user-supplied path, enable HTML/Markdown parsing, or treat a title as a command. No writes, credential access, remote server, automatic delivery, or deployed bridge modifications here.
+The existing GAS/Gmail/Cloudflare bridge runs in the cloud and does not have local/iCloud folder access; to work with Mac off, it needs an explicitly authorized authenticated read-only snapshot transport, expiry/revocation and owner binding. Do not expose a folder publicly or forward full Yume Sync files. No live Telegram command, push or remote library editing is claimed.
+
+## Acceptance
+1. Confirm default disabled (no files), explicit separate folder consent on same iPhone/Mac account. Test local and iCloud, refresh, foreground reader closure, unavailable folder, stale/mixed account, corrupt/oversize file, cancellation and revocation without deleting another device's files.
+2. Validate private source exclusion, notes/token absence, account/privacy/restore pause, bounded title list and stale behavior. Verify app background doesn't promise publication.
+3. Nino selects Connect folder; baseline silently, then increase provider cached release count and observe at most one reaction; check duplicate events, second-device baseline, hidden/ghost/quiet/resting, mute/restart, age and corrupt files. Open resume, confirm, validate correct chapter/episode, wrong account or mismatch no transition.
+4. Python adapter tests owner gate, command whitelist, mixed scopes, staleness and bad input; no live bot test until transport configured.
+5. SwiftPM wire/file/route tests in YumeCore, mirrored in NinoCore. Native build, visual and actual device QA pending. Stage 12 Mac CI 52516981269 succeeded, iOS 52516372311 job cancelled before compilation. No main merge or final release.

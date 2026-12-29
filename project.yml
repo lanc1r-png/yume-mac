@@ -6,12 +6,18 @@ options:
 packages:
   YumeCore:
     url: https://github.com/lanc1r-png/hehe-ios.git
-    revision: bad34ed3fd36a66094f62e146a68747e6f38372b
+    revision: 22794f98445f0f14eb7194cfb4d6f943f1cc3a46
 targets:
   Yume:
     type: application
     platform: macOS
     sources: [Yume]
+    info:
+      path: YumeInfo.plist
+      properties:
+        CFBundleURLTypes:
+          - CFBundleURLName: com.example.yume.mac.connect
+            CFBundleURLSchemes: [yume-connect]
     dependencies:
       - package: YumeCore
     settings:

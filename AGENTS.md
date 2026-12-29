@@ -15,3 +15,7 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - Shared package revision for this branch: 805c2e13ca45beec186410c82dd4e5199d1ed119.
 
 - 2026-12-29: ecosystem3/12-design: shared semantic tokens from iOS revision bad34ed3fd36a66094f62e146a68747e6f38372b. Native split navigation retained; responsive discovery grid, unified neutral content surfaces, readable selected Settings rows, catalog/profile refinements and native macOS 26 media glass with opaque fallback. No reader geometry, media logic, data, merge or release changes. CI/visual acceptance pending. See YUME_3_DESIGN.md.
+
+- 2026-12-29 · ecosystem3/13-connect: separate opt-in Connect publisher, validated and confirmed local resume routes. Shared contract pinned to Stage 13 iOS commit; Nino reads a limited folder projection. No server, auto push, remote library writes, signing changes or final merge. See YUME_3_CONNECT.md; device and CI verification pending.
+
+- Stage 13 shared package revision: 22794f98445f0f14eb7194cfb4d6f943f1cc3a46.
