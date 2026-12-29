@@ -145,10 +145,11 @@ final class OfflineStore: ObservableObject {
     /// Keep existing physical folders. Never infer ownership of an unindexed partial
     /// directory or let two source namespaces overwrite it.
     func accepts(_ anime: Anime, site: LibSite) -> Bool {
-        guard site.isBook, (site.isManga == (self === Self.manga)), anime.id > 0,
+        guard !manifestUnreadable, site.isBook, (site.isManga == (self === Self.manga)), anime.id > 0,
               let slug = anime.slugUrl, !slug.isEmpty else { return false }
         let marker = ownerURL(anime.id)
-        if FileManager.default.fileExists(atPath: marker.path) {
+        let hasMarker = FileManager.default.fileExists(atPath: marker.path)
+        if hasMarker {
             guard let raw = try? Data(contentsOf: marker),
                   let owner = try? JSONDecoder().decode(FolderOwner.self, from: raw),
                   owner == FolderOwner(site: site.key, slug: slug) else { return false }
@@ -156,15 +157,16 @@ final class OfflineStore: ObservableObject {
         if let entry = entries[anime.id] {
             guard entry.novel.slugUrl == slug else { return false }
             if let source = entry.sourceSite { return source == site.key }
-            if !site.isManga { return true }
+            if hasMarker || !site.isManga { return true }
             if let ids = entry.novel.siteIDs {
                 guard let ownID = Int(site.id), ids.contains(ownID) else { return false }
-                if site.isHentai, let mangaID = Int(LibSite.manga.id), ids.contains(mangaID) { return false }
+                let other = site.isHentai ? LibSite.manga : LibSite.hentai
+                if let otherID = Int(other.id), ids.contains(otherID) { return false }
                 return true
             }
             return !site.isHentai // legacy default
         }
-        if FileManager.default.fileExists(atPath: marker.path) { return true }
+        if hasMarker { return true }
         let dir = folder(anime.id)
         if FileManager.default.fileExists(atPath: dir.path) {
             guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path), files.isEmpty else { return false }
@@ -404,7 +406,7 @@ final class DownloadManager: ObservableObject {
     var total: Int { visibleJobs(site: .current).count }
     var failedCount: Int { visibleJobs(site: .current).filter { $0.state == .failed }.count }
     var visibleStatus: String {
-        if current?.site == LibSite.current.key { return status }
+        if let current, visibleJobs(site: .current).contains(where: { $0.id == current }) { return status }
         if !paused && total > failedCount && !canDownload { return "Ожидание сети / Wi-Fi" }
         return ""
     }
@@ -456,6 +458,11 @@ final class DownloadManager: ObservableObject {
     func pauseAll() {
         _ = persist(jobs, paused: true)
         worker?.cancel()
+    }
+    func networkSettingsChanged() {
+        objectWillChange.send()
+        if !canDownload { worker?.cancel() }
+        else { startIfNeeded() }
     }
     func resumeAll() {
         guard identified else { notice = "Дождитесь загрузки профиля."; return }

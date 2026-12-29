@@ -88,7 +88,7 @@ struct DownloadBannerView: View {
                 .lineLimit(1)
             Spacer()
             if dl.failedCount > 0 { Button("Повторить") { dl.retryFailed() } }
-            Button(dl.paused ? "Продолжить" : "Пауза") {
+            Button(dl.paused ? "Продолжить все" : "Пауза всех") {
                 if dl.paused { dl.resumeAll() } else { dl.pauseAll() }
             }.disabled(dl.queueBlocked)
             Button("Отменить очередь") { dl.cancelAll() }.disabled(dl.queueBlocked)

@@ -492,6 +492,7 @@ struct SettingsView: View {
                 actionRow("trash.fill", "Удалить все загрузки", "Только для текущей платформы; отмените активные загрузки заранее", tint: .red) { confirmOffline = true }
             }
         }
+        .onChange(of: offWifi) { _, _ in DownloadManager.shared.networkSettingsChanged() }
         .confirmationDialog("Удалить скачанные главы текущей платформы?", isPresented: $confirmOffline, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { offline.removeAll() }
         }
