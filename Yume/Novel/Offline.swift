@@ -7,6 +7,7 @@ import Security
 import Network
 import Combine
 import ImageIO
+import YumeCore
 import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
@@ -28,6 +29,7 @@ struct OfflineEntry: Codable {
     var chapters: [SavedChapter]
     var files: [Int: Int]
     var updated: Date
+    var sourceSite: String? = nil
 }
 
 /// Размер по-русски: «0 КБ», «820 КБ», «107,7 МБ», «1,25 ГБ» (системный формат давал «Zero KB»).
@@ -117,6 +119,9 @@ final class OfflineStore: ObservableObject {
         entries[novel]?.files[chapter] != nil &&
             OfflineFilePolicy.nonEmptyFileSize(chapterFile(novel, chapter)) != nil
     }
+    func isDownloaded(_ anime: Anime, _ chapter: Int, site: LibSite) -> Bool {
+        accepts(anime, site: site) && isDownloaded(anime.id, chapter)
+    }
     func downloadedCount(_ novel: Int) -> Int {
         entries[novel]?.files.keys.filter { isDownloaded(novel, $0) }.count ?? 0
     }
@@ -134,16 +139,64 @@ final class OfflineStore: ObservableObject {
             .map { NovelChapter(id: $0.id, volume: $0.volume, number: $0.number, name: $0.name, date: $0.date) }
     }
 
+    private struct FolderOwner: Codable, Equatable { let site: String; let slug: String }
+    private func ownerURL(_ novel: Int) -> URL { folder(novel).appendingPathComponent(".source-v1.json") }
+
+    /// Keep existing physical folders. Never infer ownership of an unindexed partial
+    /// directory or let two source namespaces overwrite it.
+    func accepts(_ anime: Anime, site: LibSite) -> Bool {
+        guard !manifestUnreadable, site.isBook, (site.isManga == (self === Self.manga)), anime.id > 0,
+              let slug = anime.slugUrl, !slug.isEmpty else { return false }
+        let marker = ownerURL(anime.id)
+        let hasMarker = FileManager.default.fileExists(atPath: marker.path)
+        if hasMarker {
+            guard let raw = try? Data(contentsOf: marker),
+                  let owner = try? JSONDecoder().decode(FolderOwner.self, from: raw),
+                  owner == FolderOwner(site: site.key, slug: slug) else { return false }
+        }
+        if let entry = entries[anime.id] {
+            guard entry.novel.slugUrl == slug else { return false }
+            if let source = entry.sourceSite { return source == site.key }
+            if hasMarker || !site.isManga { return true }
+            if let ids = entry.novel.siteIDs {
+                guard let ownID = Int(site.id), ids.contains(ownID) else { return false }
+                let other = site.isHentai ? LibSite.manga : LibSite.hentai
+                if let otherID = Int(other.id), ids.contains(otherID) { return false }
+                return true
+            }
+            return !site.isHentai // legacy default
+        }
+        if hasMarker { return true }
+        let dir = folder(anime.id)
+        if FileManager.default.fileExists(atPath: dir.path) {
+            guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path), files.isEmpty else { return false }
+        }
+        return !manifestUnreadable
+    }
+
+    func claim(_ anime: Anime, site: LibSite) throws {
+        guard !manifestUnreadable, accepts(anime, site: site), let slug = anime.slugUrl else {
+            throw NSError(domain: "offline", code: 6, userInfo: [NSLocalizedDescriptionKey: "Конфликт источника или повреждённый манифест. Старые файлы не изменены."])
+        }
+        let target = ownerURL(anime.id)
+        if !FileManager.default.fileExists(atPath: target.path) {
+            try FileManager.default.createDirectory(at: folder(anime.id), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(FolderOwner(site: site.key, slug: slug))
+            try OfflineFilePolicy.writeNonEmpty(data, to: target)
+        }
+    }
+
     /// Обновляем сохранённый список глав, пока есть сеть (чтобы офлайн было что показать).
-    func refresh(novel: Anime, chapters: [NovelChapter]) {
-        guard var e = entries[novel.id] else { return }
+    func refresh(novel: Anime, chapters: [NovelChapter], site: LibSite = .current) {
+        guard accepts(novel, site: site), var e = entries[novel.id] else { return }
         e.novel = novel
         e.chapters = chapters.map { $0.saved }
         entries[novel.id] = e
         persist()
     }
 
-    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int) throws {
+    func record(novel: Anime, chapters: [NovelChapter], chapter: NovelChapter, raw: Data, extraBytes: Int, site: LibSite) throws {
+        try claim(novel, site: site)
         guard !manifestUnreadable else {
             throw NSError(domain: "offline", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "Манифест скачанных глав не читается. Старые файлы сохранены; восстановите манифест перед загрузкой."
@@ -151,6 +204,7 @@ final class OfflineStore: ObservableObject {
         }
         var e = entries[novel.id] ?? OfflineEntry(novel: novel, chapters: [], files: [:], updated: Date())
         e.novel = novel
+        e.sourceSite = site.key
         if !chapters.isEmpty { e.chapters = chapters.map { $0.saved } }
         e.files[chapter.id] = raw.count + extraBytes
         e.updated = Date()
@@ -162,7 +216,8 @@ final class OfflineStore: ObservableObject {
     }
 
     func remove(novel: Int, chapter: Int) {
-        guard var e = entries[novel] else { return }
+        guard !DownloadManager.shared.isWriting(novel: novel, store: self),
+              let existing = entries[novel], accepts(existing.novel, site: .current), var e = entries[novel] else { return }
         try? FileManager.default.removeItem(at: chapterFile(novel, chapter))
         let prefix = "\(chapter)_"
         if let names = try? FileManager.default.contentsOfDirectory(atPath: folder(novel).path) {
@@ -180,15 +235,17 @@ final class OfflineStore: ObservableObject {
     }
 
     func remove(novel: Int) {
+        guard !DownloadManager.shared.isWriting(novel: novel, store: self),
+              let entry = entries[novel], accepts(entry.novel, site: .current) else { return }
         try? FileManager.default.removeItem(at: folder(novel))
         entries[novel] = nil
         persist()
     }
 
     func removeAll() {
-        for id in Array(entries.keys) { try? FileManager.default.removeItem(at: folder(id)) }
-        entries = [:]
-        persist()
+        for entry in allEntries where accepts(entry.novel, site: .current) {
+            remove(novel: entry.novel.id)
+        }
     }
 
     /// Глава с телефона: картинки подменяются локальными файлами.
@@ -224,162 +281,247 @@ final class DownloadProgress: ObservableObject {
 final class DownloadManager: ObservableObject {
     static let shared = DownloadManager()
 
-    struct Job {
+    struct Job: Codable {
         let novel: Anime
-        let chapters: [NovelChapter]
-        let chapter: NovelChapter
-        let store: OfflineStore
-        /// Сайт, с которого поставили загрузку: запоминаем, чтобы переключение вкладки её не ломало.
-        var site = LibSite.current
+        var savedChapters: [SavedChapter]
+        let savedChapter: SavedChapter
+        let siteKey: String
+        let owner: Int?
+        var state: OfflineWorkState = .queued
+        var error: String? = nil
+        var id: OfflineWorkKey { .init(site: siteKey, title: novel.id, chapter: savedChapter.id) }
+        var catalogKey: String { "\(siteKey):\(novel.id)" }
+        var site: LibSite { siteKey == "hentai" ? .hentai : (siteKey == "manga" ? .manga : .ranobe) }
+        @MainActor var store: OfflineStore { site.isManga ? .manga : .shared }
+        var chapter: NovelChapter {
+            NovelChapter(id: savedChapter.id, volume: savedChapter.volume, number: savedChapter.number,
+                         name: savedChapter.name, date: savedChapter.date)
+        }
+        var chapters: [NovelChapter] {
+            savedChapters.map { NovelChapter(id: $0.id, volume: $0.volume, number: $0.number, name: $0.name, date: $0.date) }
+        }
     }
 
-    @Published private(set) var pending: Set<Int> = []
-    @Published private(set) var active: Set<Int> = []
-    @Published private(set) var failed: [Int: String] = [:]
-    @Published private(set) var total = 0
-    @Published private(set) var done = 0
-    /// Текст состояния живёт в отдельном объекте: его частые обновления не должны перерисовывать список глав.
+    private struct Snapshot: Codable {
+        var jobs: [Job]
+        var catalogs: [String: [SavedChapter]]
+        var paused: Bool
+    }
+    @Published private(set) var jobs: [Job] = []
+    @Published private(set) var paused = false
+    @Published private(set) var current: OfflineWorkKey?
+    @Published private(set) var notice: String?
+    @Published private(set) var queueBlocked = false
     let progress = DownloadProgress()
-    var status: String {
-        get { progress.status }
-        set { progress.status = newValue }
-    }
-    @Published var notice: String?
-
-    private var jobs: [Job] = []
+    var status: String { get { progress.status } set { progress.status = newValue } }
     private var worker: Task<Void, Never>?
-    private let monitor = NWPathMonitor()
-    /// Мобильная сеть (или режим экономии трафика): тогда тратим меньше трафика и заряда.
-    private(set) var expensive = false
+    private var monitor = NWPathMonitor()
+    private var accountObserver: AnyCancellable?
+    private var profileObserver: AnyCancellable?
+    @Published private var networkReady = false
+    @Published private(set) var expensive = false
+    private let file: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("YumeDownloadQueue-v1.json")
+    private let maxBytes = 32 * 1024 * 1024
+
+    private var account: Int? { AuthStore.shared.token == nil ? nil : AuthStore.shared.user?.id }
+    private var identified: Bool { AuthStore.shared.token == nil || account != nil }
+    private func owns(_ job: Job) -> Bool { identified && job.owner == account }
+    private var canDownload: Bool { networkReady && (!Settings.bool("off.wifi", false) || !expensive) }
 
     init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            let exp = path.isExpensive
-            Task { @MainActor in self?.expensive = exp }
-        }
-        monitor.start(queue: DispatchQueue(label: "hehe.netmonitor"))
-    }
-
-    /// Удаляет самые давние прочитанные главы, пока занято не больше target. Возвращает, получилось ли.
-    private func purgeRead(target: Int) -> Bool {
-        var list: [(OfflineStore, Int, Int, Date)] = []
-        for st in [OfflineStore.shared, OfflineStore.manga] {
-            for e in st.entries.values {
-                let key = st === OfflineStore.manga ? -e.novel.id : e.novel.id
-                for cid in e.files.keys where ReadStore.shared.isRead(key, cid) {
-                    list.append((st, e.novel.id, cid, e.updated))
+        if FileManager.default.fileExists(atPath: file.path) {
+            do {
+                guard let size = OfflineFilePolicy.nonEmptyFileSize(file), size <= maxBytes else { throw APIError.badURL }
+                let saved = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file))
+                guard saved.jobs.count <= 4000, saved.jobs.allSatisfy({ $0.id.valid }),
+                      Set(saved.jobs.map(\.id)).count == saved.jobs.count,
+                      saved.jobs.allSatisfy({ saved.catalogs[$0.catalogKey] != nil }) else { throw APIError.badURL }
+                jobs = saved.jobs.map { job in
+                    var restored = job
+                    restored.savedChapters = saved.catalogs[job.catalogKey] ?? []
+                    restored.state = job.state.restored
+                    return restored
                 }
+                // Restore first, then let the owner explicitly resume after launch.
+                paused = saved.paused || !jobs.isEmpty
+            } catch {
+                queueBlocked = true
+                notice = "Не удалось прочитать очередь. Исходный файл сохранён."
             }
         }
-        list.sort { $0.3 < $1.3 }
-        for (st, nid, cid, _) in list {
-            if OfflineStore.usedBytes <= target { break }
-            st.remove(novel: nid, chapter: cid)
+        guard !MacLaunchSmoke.enabled else { return }
+        accountObserver = AuthStore.shared.$token.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.jobs.isEmpty || self.worker != nil { self.pauseAll() }
+            }
         }
-        return OfflineStore.usedBytes <= target
+        profileObserver = AuthStore.shared.$user.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in self?.objectWillChange.send() }
+        }
+        monitor.pathUpdateHandler = { [weak self] path in
+            let ready = path.status == .satisfied, exp = path.isExpensive
+            Task { @MainActor in
+                guard let self else { return }
+                self.networkReady = ready; self.expensive = exp
+                if !self.canDownload { self.worker?.cancel() }
+                else { self.startIfNeeded() }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "yume.mac.download.network"))
     }
 
-    func enqueue(novel: Anime, all: [NovelChapter], targets: [NovelChapter]) {
+    @discardableResult private func persist(_ next: [Job], paused nextPaused: Bool? = nil) -> Bool {
+        guard !queueBlocked else { return false }
+        do {
+            let newPaused = nextPaused ?? paused
+            // Store each title's chapter catalog once instead of serializing it for every job.
+            var catalogs: [String: [SavedChapter]] = [:]
+            let compact = next.map { job -> Job in
+                if catalogs[job.catalogKey, default: []].count <= job.savedChapters.count {
+                    catalogs[job.catalogKey] = job.savedChapters
+                }
+                var item = job; item.savedChapters = []; return item
+            }
+            let bytes = try JSONEncoder().encode(Snapshot(jobs: compact, catalogs: catalogs, paused: newPaused))
+            guard next.count <= 4000, bytes.count <= maxBytes else {
+                notice = "Очередь слишком большая. Добавьте меньше глав за один раз."
+                return false
+            }
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: file, options: .atomic)
+            jobs = next
+            paused = newPaused
+            return true
+        } catch {
+            queueBlocked = true
+            notice = "Не удалось сохранить очередь. Скачивание остановлено; прежние данные не удалены."
+            worker?.cancel()
+            return false
+        }
+    }
+
+    private func visibleJobs(site: LibSite) -> [Job] { jobs.filter { $0.siteKey == site.key && owns($0) } }
+    var total: Int { visibleJobs(site: .current).count }
+    var failedCount: Int { visibleJobs(site: .current).filter { $0.state == .failed }.count }
+    var visibleStatus: String {
+        if let current, visibleJobs(site: .current).contains(where: { $0.id == current }) { return status }
+        if !paused && total > failedCount && !canDownload { return "Ожидание сети / Wi-Fi" }
+        return ""
+    }
+    func isPending(novel: Anime, chapter: Int, site: LibSite) -> Bool {
+        visibleJobs(site: site).contains { $0.id.title == novel.id && $0.id.chapter == chapter && $0.state != .failed }
+    }
+    func isActive(novel: Anime, chapter: Int, site: LibSite) -> Bool {
+        current == OfflineWorkKey(site: site.key, title: novel.id, chapter: chapter)
+    }
+    func failure(novel: Anime, chapter: Int, site: LibSite) -> String? {
+        visibleJobs(site: site).first { $0.id.title == novel.id && $0.id.chapter == chapter && $0.state == .failed }?.error
+    }
+    func isWriting(novel: Int, store: OfflineStore) -> Bool {
+        guard let current, current.title == novel else { return false }
+        return (current.site != "ranobe") == (store === OfflineStore.manga)
+    }
+
+    func enqueue(novel: Anime, all: [NovelChapter], targets: [NovelChapter], site: LibSite = .current) {
+        guard !queueBlocked else { return }
+        guard identified, site.isBook else { notice = "Сначала дождитесь подтверждения аккаунта."; return }
+        let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
+        guard store.accepts(novel, site: site) else { notice = "Конфликт источника. Старые файлы сохранены."; return }
+        var next = jobs
+        // Prevent two source owners from using the same physical folder before either commits.
+        guard !next.contains(where: { $0.novel.id == novel.id && ($0.site.isManga == site.isManga)
+            && ($0.siteKey != site.key || $0.novel.slugUrl != novel.slugUrl || !owns($0)) }) else {
+            notice = "Этот офлайн-тайтл уже принадлежит другой очереди."; return
+        }
         notice = nil
-        let store = OfflineStore.current
-        // Всё накапливаем и публикуем один раз: иначе экран перерисовывается на каждую главу из сотни.
-        var newPending = pending
-        var newFailed = failed
-        var added = 0
-        for c in targets where !store.isDownloaded(novel.id, c.id) && !newPending.contains(c.id) {
-            jobs.append(Job(novel: novel, chapters: all, chapter: c, store: store))
-            newPending.insert(c.id)
-            newFailed[c.id] = nil
-            added += 1
+        let chapters = all.map(\.saved)
+        for chapter in targets where !store.isDownloaded(novel, chapter.id, site: site) {
+            let job = Job(novel: novel, savedChapters: chapters, savedChapter: chapter.saved, siteKey: site.key, owner: account)
+            guard job.id.valid else { continue }
+            if let index = next.firstIndex(where: { $0.id == job.id }) {
+                if next[index].state == .failed { next[index] = job }
+            } else { next.append(job) }
         }
-        if added > 0 {
-            pending = newPending
-            failed = newFailed
-            total += added
-        }
-        startIfNeeded()
+        if persist(next, paused: jobs.isEmpty ? false : paused) { startIfNeeded() }
     }
 
-    func cancel(chapter id: Int) {
-        guard let i = jobs.firstIndex(where: { $0.chapter.id == id }) else { return }
-        jobs.remove(at: i)
-        pending.remove(id)
-        total = max(0, total - 1)
+    func cancel(novel: Anime, chapter: Int, site: LibSite) {
+        let key = OfflineWorkKey(site: site.key, title: novel.id, chapter: chapter)
+        if persist(jobs.filter { $0.id != key || !owns($0) }), current == key { worker?.cancel() }
     }
-
     func cancelAll() {
-        jobs.removeAll()
-        pending = []
-        worker?.cancel()
-        worker = nil
-        active = []
-        total = 0; done = 0; status = ""
+        let site = LibSite.current.key
+        if persist(jobs.filter { $0.siteKey != site || !owns($0) }), current?.site == site { worker?.cancel() }
     }
-
+    func pauseAll() {
+        _ = persist(jobs, paused: true)
+        worker?.cancel()
+    }
+    func networkSettingsChanged() {
+        objectWillChange.send()
+        if !canDownload { worker?.cancel() }
+        else { startIfNeeded() }
+    }
+    func resumeAll() {
+        guard identified else { notice = "Дождитесь загрузки профиля."; return }
+        notice = nil
+        if persist(jobs, paused: false) { startIfNeeded() }
+    }
+    func retryFailed() {
+        var next = jobs
+        for i in next.indices where owns(next[i]) && next[i].siteKey == LibSite.current.key && next[i].state == .failed {
+            next[i].state = .queued; next[i].error = nil
+        }
+        if persist(next, paused: false) { startIfNeeded() }
+    }
+    @discardableResult private func setState(_ key: OfflineWorkKey, _ state: OfflineWorkState, error: String? = nil) -> Bool {
+        var next = jobs
+        guard let i = next.firstIndex(where: { $0.id == key }) else { return false }
+        next[i].state = state; next[i].error = error
+        return persist(next)
+    }
     private func startIfNeeded() {
-        guard worker == nil, !jobs.isEmpty else { return }
+        guard !MacLaunchSmoke.enabled, !paused, !queueBlocked, worker == nil, canDownload,
+              jobs.contains(where: { $0.state == .queued && owns($0) }) else { return }
         worker = Task { [weak self] in await self?.run() }
     }
-
     private func run() async {
-        let box = BackgroundBox()
-        box.id = UIApplication.shared.beginBackgroundTask(withName: "hehe.download") {
-            let id = box.id
-            box.id = .invalid
-            if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
-        }
-        // Несколько глав качаются одновременно: на мобильной сети две, на Wi‑Fi три.
-        // Манга: главы по одной, иначе сервер картинок рвёт десятки одновременных соединений и всё встаёт.
-        let lanes = (jobs.first?.store === OfflineStore.manga) ? 1 : (expensive ? 2 : 3)
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<lanes { group.addTask { await self.lane() } }
-        }
-        if box.id != .invalid { UIApplication.shared.endBackgroundTask(box.id); box.id = .invalid }
-        if Task.isCancelled { return }
-        if done >= 3 { Haptics.success() }
-        active = []
-        status = ""
-        total = 0
-        done = 0
-        worker = nil
-    }
-
-    /// Одна «полоса» загрузки: берёт следующую главу из очереди, пока очередь не опустеет.
-    private func lane() async {
-        while !Task.isCancelled, !jobs.isEmpty {
-            let job = jobs.removeFirst()
-            let limit = OfflineStore.limitBytes
-            if limit > 0 && OfflineStore.usedBytes >= limit {
-                var ok = false
-                if OfflineStore.purgeMode { ok = purgeRead(target: Int(Double(limit) * 0.9)) }
-                if !ok {
-                    notice = "Достигнут лимит места (\(fmtBytes(limit))). Скачивание остановлено."
-                    jobs.removeAll()
-                    pending = []
-                    return
-                }
+        while !Task.isCancelled, !paused, !queueBlocked, canDownload,
+              let job = jobs.first(where: { $0.state == .queued && owns($0) }) {
+            let available = OfflineWorkPolicy.availableBytes(at: job.store.root)
+            guard OfflineWorkPolicy.hasRoom(used: OfflineStore.usedBytes, limit: OfflineStore.limitBytes, available: available) else {
+                notice = "Недостаточно места или достигнут лимит. Очередь сохранена."
+                _ = persist(jobs, paused: true)
+                break
             }
-            if Settings.bool("off.wifi", false) {
-                while expensive && !Task.isCancelled {
-                    status = "Ждём Wi‑Fi…"
-                    try? await Task.sleep(nanoseconds: 3_000_000_000)
-                }
+            if job.store.isDownloaded(job.novel, job.chapter.id, site: job.site) {
+                guard persist(jobs.filter { $0.id != job.id }) else { break }
+                continue
             }
-            if Task.isCancelled { return }
-            active.insert(job.chapter.id)
+            guard setState(job.id, .running) else { break }
+            current = job.id
             status = job.chapter.title
+            let token = AuthStore.shared.token
             do {
-                try await download(job)
+                try await download(job, token: token)
+                try Task.checkCancellation()
+                guard AuthStore.shared.token == token, owns(job) else { throw CancellationError() }
+                _ = persist(jobs.filter { $0.id != job.id })
             } catch {
-                if Task.isCancelled { return }
-                failed[job.chapter.id] = error.localizedDescription
+                if jobs.contains(where: { $0.id == job.id && $0.state == .running }) {
+                    let interrupted = Task.isCancelled || !owns(job) || AuthStore.shared.token != token
+                    _ = setState(job.id, interrupted ? .queued : .failed, error: interrupted ? nil : error.localizedDescription)
+                }
             }
-            active.remove(job.chapter.id)
-            if Task.isCancelled { return }
-            done += 1
-            pending.remove(job.chapter.id)
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            current = nil
+            status = ""
         }
+        current = nil
+        status = ""
+        worker = nil
+        startIfNeeded()
     }
 
     /// Качает элементы с «скользящим окном»: как только одна загрузка закончилась, стартует следующая.
@@ -408,17 +550,35 @@ final class DownloadManager: ObservableObject {
         return URLSession(configuration: c)
     }()
 
-    private func download(_ job: Job) async throws {
+    private func download(_ job: Job, token: String?) async throws {
+        try job.store.claim(job.novel, site: job.site)
         guard let slug = job.novel.slugUrl else { throw APIError.badURL }
         let c = job.chapter
-        let raw = try await RequestGate.inBackground {
-            try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
-                                                query: NovelService.chapterQuery(c), site: job.site)
+        var received: Data?
+        var lastError: Error = APIError.badURL
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            guard AuthStore.shared.token == token, owns(job) else { throw CancellationError() }
+            do {
+                received = try await RequestGate.inBackground {
+                    try await AnimelibAPI.shared.rawData(NovelService.chapterPath(slug: slug),
+                        query: NovelService.chapterQuery(c), token: token, site: job.site)
+                }
+                break
+            } catch APIError.http(let code, let body) where OfflineWorkPolicy.retryHTTP(code) {
+                lastError = APIError.http(code, body)
+            } catch let error as URLError where OfflineWorkPolicy.retryNetwork(error) {
+                lastError = error
+            }
+            if attempt < 2 { try await Task.sleep(nanoseconds: OfflineWorkPolicy.delay(attempt: attempt)) }
         }
+        guard let raw = received else { throw lastError }
+        try Task.checkCancellation()
+        guard AuthStore.shared.token == token, owns(job) else { throw CancellationError() }
         guard let root = J.obj(raw) as? [String: Any],
               let d = root["data"] as? [String: Any] else { throw APIError.badURL }
         if job.store === OfflineStore.manga {
-            try await downloadManga(job, raw: raw, data: d)
+            try await downloadManga(job, raw: raw, data: d, token: token)
             return
         }
         let att = (d["attachments"] as? [[String: Any]]) ?? []
@@ -449,15 +609,16 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
         try Task.checkCancellation()
-        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes)
+        guard AuthStore.shared.token == token, owns(job) else { throw CancellationError() }
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: imageBytes, site: job.site)
     }
 
     /// Манга: все страницы главы кладём в файлы 〈глава〉_〈номер〉.img. Глава сохраняется, только если скачались все.
-    private func downloadManga(_ job: Job, raw: Data, data d: [String: Any]) async throws {
+    private func downloadManga(_ job: Job, raw: Data, data d: [String: Any], token: String?) async throws {
         let c = job.chapter
         let bases = await RequestGate.inBackground { await MangaImageServers.shared.bases(site: job.site) }
         let pages = MangaService.parse(d, bases: bases, site: job.site)
-        if pages.isEmpty {
+        if pages.isEmpty || pages.count != ((d["pages"] as? [[String: Any]])?.count ?? 0) {
             throw NSError(domain: "offline", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "У главы нет страниц или она недоступна"])
         }
@@ -488,7 +649,8 @@ final class DownloadManager: ObservableObject {
             _ = await DownloadManager.fetchImage(cover, to: store.coverFile(nid))
         }
         try Task.checkCancellation()
-        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes)
+        guard AuthStore.shared.token == token, owns(job) else { throw CancellationError() }
+        try store.record(novel: job.novel, chapters: job.chapters, chapter: c, raw: raw, extraBytes: bytes, site: job.site)
     }
 
     actor PageCounter {
@@ -563,19 +725,19 @@ struct ChapterDownloadButton: View {
     @ObservedObject private var dl = DownloadManager.shared
 
     var body: some View {
-        let saved = store.isDownloaded(novel.id, chapter.id)
-        let queued = dl.pending.contains(chapter.id)
+        let saved = store.isDownloaded(novel, chapter.id, site: .current)
+        let queued = dl.isPending(novel: novel, chapter: chapter.id, site: .current)
         Button {
-            if queued { dl.cancel(chapter: chapter.id) }
+            if queued { dl.cancel(novel: novel, chapter: chapter.id, site: .current) }
             else if !saved { dl.enqueue(novel: novel, all: chapters, targets: [chapter]) }
         } label: {
             Group {
                 if saved {
                     Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color.green)
                 } else if queued {
-                    if dl.active.contains(chapter.id) { ProgressView() }
+                    if dl.isActive(novel: novel, chapter: chapter.id, site: .current) { ProgressView() }
                     else { Image(systemName: "clock").foregroundStyle(.secondary) }
-                } else if dl.failed[chapter.id] != nil {
+                } else if dl.failure(novel: novel, chapter: chapter.id, site: .current) != nil {
                     Image(systemName: "exclamationmark.circle").foregroundStyle(Color.orange)
                 } else {
                     Image(systemName: "arrow.down.circle").foregroundStyle(.secondary)
@@ -590,16 +752,24 @@ struct ChapterDownloadButton: View {
 
 struct OfflineLibraryView: View {
     @ObservedObject private var store = OfflineStore.current
+    @ObservedObject private var dl = DownloadManager.shared
+    private var entries: [OfflineEntry] { store.allEntries.filter { store.accepts($0.novel, site: .current) } }
     @State private var confirmAll = false
 
     var body: some View {
         List {
-            if store.allEntries.isEmpty {
+            if dl.total > 0 || dl.queueBlocked {
+                Section("Очередь загрузок") {
+                    DownloadBannerView(dl: dl, progress: dl.progress)
+                    if let notice = dl.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            if entries.isEmpty {
                 Text("Пока ничего не скачано. Откройте тайтл и нажмите «Скачать» над списком глав.")
                     .foregroundStyle(.secondary)
                     .listRowBackground(Color.clear)
             }
-            ForEach(store.allEntries, id: \.novel.id) { e in
+            ForEach(entries, id: \.novel.id) { e in
                 NavigationLink(value: Novel(e.novel)) {
                     HStack(spacing: 12) {
                         RemoteImage(url: store.coverURL(e.novel.id) ?? e.novel.imageURL)
@@ -619,7 +789,7 @@ struct OfflineLibraryView: View {
                 .swipeActions {
                     Button(role: .destructive) { store.remove(novel: e.novel.id) } label: {
                         Label("Удалить", systemImage: "trash")
-                    }
+                    }.disabled(dl.isWriting(novel: e.novel.id, store: store))
                 }
             }
         }
@@ -630,7 +800,7 @@ struct OfflineLibraryView: View {
         .navigationDestination(for: Novel.self) { NovelDetailView(novel: $0).macPushed(980) }
         .navigationDestination(for: AuthorRef.self) { AuthorView(author: $0).macPushed() }
         .toolbar {
-            if !store.allEntries.isEmpty {
+            if !entries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Удалить всё", role: .destructive) { confirmAll = true }
                 }

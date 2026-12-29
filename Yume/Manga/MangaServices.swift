@@ -119,7 +119,7 @@ enum MangaService {
         let store = OfflineStore.manga
         guard let entry = store.entries[novel],
               slug == nil || entry.novel.slugUrl == slug,
-              entry.novel.siteIDs?.contains(Int(site.id) ?? -1) == true || (entry.novel.siteIDs == nil && !site.isHentai),
+              store.accepts(entry.novel, site: site),
               store.isDownloaded(novel, chapter),
               let data = try? Data(contentsOf: store.chapterFile(novel, chapter)),
               let root = J.obj(data) as? [String: Any],
@@ -127,9 +127,9 @@ enum MangaService {
         let raw = (d["pages"] as? [[String: Any]]) ?? []
         var out: [MangaPage] = []
         for (ordinal, p) in raw.enumerated() {
-            guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { continue }
+            guard let path = J.str(p["url"]) ?? J.str(p["image"]) else { return nil }
             let f = store.mangaPageFile(novel, chapter, out.count)
-            guard FileManager.default.fileExists(atPath: f.path) else { return nil }
+            guard OfflineFilePolicy.nonEmptyFileSize(f) != nil else { return nil }
             out.append(MangaPage(id: out.count, urls: [f], width: num(p["width"]), height: num(p["height"]), sourceID: sourceID(p, path: path), sourcePage: ordinal + 1))
         }
         return out.isEmpty ? nil : out

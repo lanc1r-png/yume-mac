@@ -42,7 +42,13 @@ swiftc Yume/Core/ReaderVisionPolicy.swift Yume/Core/DesktopVisionGeometry.swift 
 "$temp/desktop-vision-tests"
 swiftc Yume/Manga/DesktopPageExport.swift Tests/DesktopPageExportTests.swift -o "$temp/desktop-export-tests"
 "$temp/desktop-export-tests"
-swiftc Yume/Core/DesktopPlaybackPolicy.swift Tests/DesktopPlaybackPolicyTests.swift -o "$temp/playback-tests"
+if [[ -n "${YUME_CORE_SOURCE:-}" ]]; then
+    cp "$YUME_CORE_SOURCE/CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift" "$temp/MediaContinuityPolicy.swift"
+else
+    curl -fsSL --retry 2 "https://raw.githubusercontent.com/lanc1r-png/hehe-ios/$revision/CorePackage/Sources/YumeCore/MediaContinuityPolicy.swift" -o "$temp/MediaContinuityPolicy.swift"
+fi
+test "$(git hash-object "$temp/MediaContinuityPolicy.swift")" = "793a5bb7a24283f9bf2337f3b0f1cf9e9ea01482"
+swiftc "$temp/MediaContinuityPolicy.swift" Yume/Core/DesktopPlaybackPolicy.swift Tests/DesktopPlaybackPolicyTests.swift -o "$temp/playback-tests"
 "$temp/playback-tests"
 swiftc Yume/Core/DesktopNovelPolicy.swift Tests/DesktopNovelPolicyTests.swift -o "$temp/novel-tests"
 "$temp/novel-tests"

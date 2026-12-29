@@ -7,6 +7,7 @@ import Security
 import Network
 import Combine
 import ImageIO
+import YumeCore
 import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
@@ -198,13 +199,13 @@ struct MangaReaderView: View {
     }
 
     private func persistPos(at page: Int? = nil) {
-        guard let ch = chapter, activeChapter, visionMode != nil || (pendingPage == nil && stripZoomTarget == nil) else { return }
+        guard !pages.isEmpty, let ch = chapter, activeChapter, visionMode != nil || (pendingPage == nil && stripZoomTarget == nil) else { return }
         let strip = vertical && visionMode == nil && page == nil
         let top = strip ? scroller.stripFrames.filter { $0.value.height > 0 && $0.value.minY <= 0 && $0.value.maxY > 0 }.keys.min() : nil
         let n = DesktopReaderPolicy.clamp(page ?? (visionMode != nil ? visionPage : (top ?? shown)), count: pages.count)
         let pct = pages.count > 1 ? n * 100 / (pages.count - 1) : 100
         let fraction: Double? = strip ? scroller.stripFrames[n].map {
-            Double(min(0.999999, max(0, -$0.minY / max($0.height, 1))))
+            min(0.999999, MediaContinuityPolicy.fraction(Double(-$0.minY / max($0.height, 1))))
         } : nil
         ReadPosStore.shared.set(readKey, ReadPos(c: ch.id, p: n, b: 0, pct: pct, t: Int(Date().timeIntervalSince1970),
                                                n: pages.count, mangaPageID: pages[n].sourceID,
@@ -1281,7 +1282,7 @@ struct MangaReaderView: View {
                 return
             }
             let savedHere = saved.flatMap { $0.c == ch.id ? $0 : nil }
-            let portable = savedHere?.continuitySourcePage.flatMap { ordinal in result.firstIndex(where: { $0.sourcePage == ordinal }) }
+            let portable = MediaContinuityPolicy.ordinalIndex(savedHere?.continuitySourcePage, sourcePages: result.map(\.sourcePage))
             let restored = portable ?? DesktopReaderPolicy.restore(index: savedHere?.p ?? 0,
                                                        sourceID: savedHere?.mangaPageID,
                                                        sourceIDs: result.map(\.sourceID))
@@ -1289,7 +1290,7 @@ struct MangaReaderView: View {
             current = restored
             scrollPage = restored
             sliderValue = Double(restored)
-            pendingFraction = vertical ? savedHere?.continuityFraction : nil
+            pendingFraction = vertical ? savedHere?.continuityFraction.map(MediaContinuityPolicy.fraction) : nil
             pendingPage = vertical && (restored > 0 || (pendingFraction ?? 0) > 0) ? restored : nil
             jumpTick += 1
             loadedChapterID = ch.id

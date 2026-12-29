@@ -7,6 +7,7 @@ import Security
 import Network
 import Combine
 import ImageIO
+import YumeCore
 import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
@@ -23,6 +24,7 @@ final class NovelDetailViewModel: ObservableObject {
     @Published var error: String?
     @Published var offline = false
 
+    private let networkSite = LibSite.current
     init(anime: Anime) { self.anime = anime }
 
     func load() async {
@@ -35,14 +37,19 @@ final class NovelDetailViewModel: ObservableObject {
         }
         async let d = AnimelibAPI.shared.details(slug: slug)
         async let c = NovelService.chapters(slug: slug)
-        if let full = try? await d { anime = full }
+        if let full = try? await d, LibSite.current == networkSite { anime = full }
+        guard !Task.isCancelled, LibSite.current == networkSite else { isLoading = false; return }
         do {
             let list = try await c
+            guard !Task.isCancelled, LibSite.current == networkSite else { isLoading = false; return }
             chapters = list
             offline = false
-            OfflineStore.current.refresh(novel: anime, chapters: list)
+            let store = networkSite.isManga ? OfflineStore.manga : OfflineStore.shared
+            store.refresh(novel: anime, chapters: list, site: networkSite)
         } catch {
-            let saved = OfflineStore.current.savedChapters(anime.id)
+            guard !Task.isCancelled, LibSite.current == networkSite else { isLoading = false; return }
+            let store = networkSite.isManga ? OfflineStore.manga : OfflineStore.shared
+            let saved = store.accepts(anime, site: networkSite) ? store.savedChapters(anime.id) : []
             if saved.isEmpty {
                 self.error = error.localizedDescription
             } else {
@@ -75,12 +82,16 @@ struct DownloadBannerView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ProgressView()
-            Text("Загрузка: \(dl.done) из \(dl.total)" + (progress.status.isEmpty ? "" : " · " + progress.status))
+            if !dl.paused && dl.current?.site == LibSite.current.key { ProgressView() }
+            Text("В очереди: \(dl.total)" + (dl.visibleStatus.isEmpty ? "" : " · " + dl.visibleStatus))
                 .font(.caption)
                 .lineLimit(1)
             Spacer()
-            Button("Стоп") { dl.cancelAll() }
+            if dl.failedCount > 0 { Button("Повторить") { dl.retryFailed() } }
+            Button(dl.paused ? "Продолжить все" : "Пауза всех") {
+                if dl.paused { dl.resumeAll() } else { dl.pauseAll() }
+            }.disabled(dl.queueBlocked)
+            Button("Отменить очередь") { dl.cancelAll() }.disabled(dl.queueBlocked)
                 .font(.caption.bold())
         }
         .padding(12)
@@ -132,11 +143,13 @@ struct NovelDetailView: View {
     }
 
     private func doQueue(_ idx: [Int]) {
-        dl.enqueue(novel: vm.anime, all: vm.chapters, targets: idx.map { vm.chapters[$0] })
+        dl.enqueue(novel: vm.anime, all: vm.chapters, targets: idx.map { vm.chapters[$0] }, site: librarySite)
     }
 
     private func queue(_ idx: [Int]) {
-        let todo = idx.filter { !store.isDownloaded(vm.anime.id, vm.chapters[$0].id) }
+        let todo = idx.filter { vm.chapters.indices.contains($0)
+            && !store.isDownloaded(vm.anime, vm.chapters[$0].id, site: librarySite)
+            && !dl.isPending(novel: vm.anime, chapter: vm.chapters[$0].id, site: librarySite) }
         guard !todo.isEmpty else { return }
         let avg = store.avgChapterBytes ?? (isManga ? 20_000_000 : 800_000)
         let est = avg * todo.count
@@ -147,7 +160,7 @@ struct NovelDetailView: View {
             var m = "Примерно \(fmtBytes(est))"
             m += store.avgChapterBytes == nil ? " (грубая оценка, пока нет скачанных глав). " : " (по среднему размеру ваших глав). "
             m += "Сейчас занято \(fmtBytes(used))" + (limit > 0 ? " из \(fmtBytes(limit))." : ".")
-            if over { m += OfflineStore.purgeMode ? " Лимит превышен: удалю самые старые прочитанные главы." : " Лимит будет превышен, скачивание остановится на нём." }
+            if over { m += " Лимит будет превышен, очередь будет сохранена и поставлена на паузу." }
             estimateMsg = m
             estimateIdx = todo
             showEstimate = true
@@ -158,7 +171,13 @@ struct NovelDetailView: View {
 
     private func nextIndices(_ n: Int) -> [Int] {
         let start = read.lastChapter(vm.anime.readKey) == nil ? 0 : resumeIndex
-        return Array(vm.chapters.indices.dropFirst(start).prefix(n))
+        let ids = vm.chapters.map(\.id)
+        let saved = Set(ids.filter { store.isDownloaded(vm.anime, $0, site: librarySite) })
+        let queued = Set(ids.filter { dl.isPending(novel: vm.anime, chapter: $0, site: librarySite) })
+        // Opened does not mean completed; keep the current/partial chapter in coverage.
+        let reserve = OfflineWorkPolicy.trip(ids: ids, start: start, count: n, completed: [], saved: saved, queued: queued)
+        let targets = Set(reserve.targets)
+        return vm.chapters.indices.filter { targets.contains(vm.chapters[$0].id) }
     }
 
     private var downloadMenu: some View {
@@ -169,23 +188,23 @@ struct NovelDetailView: View {
             Button {
                 queue(vm.chapters.indices.filter { !read.isRead(vm.anime.readKey, vm.chapters[$0].id) })
             } label: {
-                Label("Скачать непрочитанные", systemImage: "book.closed")
+                Label("Скачать ещё не открывавшиеся", systemImage: "book.closed")
             }
             Menu {
                 ForEach([5, 10, 25, 50], id: \.self) { n in
                     Button("\(n) глав") { queue(nextIndices(n)) }
                 }
             } label: {
-                Label("Следующие главы…", systemImage: "forward.end")
+                Label("В дорогу · запас глав…", systemImage: "suitcase.rolling")
             }
-            if store.downloadedCount(vm.anime.id) > 0 {
+            if (store.accepts(vm.anime, site: librarySite) ? store.downloadedCount(vm.anime.id) : 0) > 0 {
                 Divider()
                 Button(role: .destructive) { confirmRemove = true } label: {
                     Label("Удалить загруженные", systemImage: "trash")
                 }
             }
         } label: {
-            let n = store.downloadedCount(vm.anime.id)
+            let n = (store.accepts(vm.anime, site: librarySite) ? store.downloadedCount(vm.anime.id) : 0)
             Label(n > 0 ? "Скачано: \(n)" : "Скачать", systemImage: "arrow.down.circle")
                 .font(.footnote)
         }
@@ -193,7 +212,7 @@ struct NovelDetailView: View {
 
     @ViewBuilder
     private func volumeButton(_ idx: [Int]) -> some View {
-        let all = idx.allSatisfy { store.isDownloaded(vm.anime.id, vm.chapters[$0].id) }
+        let all = idx.allSatisfy { store.isDownloaded(vm.anime, vm.chapters[$0].id, site: librarySite) }
         if all {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.green).font(.footnote)
         } else {
@@ -219,7 +238,7 @@ struct NovelDetailView: View {
     private func row(_ i: Int) -> some View {
         let c = vm.chapters[i]
         let isRead = read.isRead(vm.anime.readKey, c.id)
-        let saved = store.isDownloaded(vm.anime.id, c.id)
+        let saved = store.isDownloaded(vm.anime, c.id, site: librarySite)
         return HStack(spacing: 8) {
             Button { reader = ReaderStart(id: i) } label: {
                 HStack(spacing: 12) {
@@ -235,7 +254,7 @@ struct NovelDetailView: View {
                             .font(.subheadline)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
-                        if let f = dl.failed[c.id] {
+                        if let f = dl.failure(novel: vm.anime, chapter: c.id, site: librarySite) {
                             Text(f).font(.caption2).foregroundStyle(Color.orange).lineLimit(1)
                         } else if let dt = c.date {
                             Text((isRead ? "Прочитано · " : "") + ChapterAge.ago(dt) + " · " + ChapterAge.full(dt))
@@ -389,8 +408,9 @@ struct NovelDetailView: View {
         }
         .confirmationDialog("Удалить загруженные главы этого тайтла?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) {
+                guard !dl.isWriting(novel: vm.anime.id, store: store) else { return }
                 store.remove(novel: vm.anime.id)
-                if vm.offline { vm.chapters = [] }
+                if vm.offline && store.downloadedCount(vm.anime.id) == 0 { vm.chapters = [] }
             }
         }
         .hostWindow(item: $reader, frameName: "reader") { r in

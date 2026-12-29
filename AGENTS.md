@@ -9,3 +9,7 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - 2026-12-29: ecosystem3/06-08-auto-library-continuity adds opt-in persistent-folder active sync, typed shared library ledger, explicit deletions, chapter-open set, Home resume and source-image/text anchor improvements. CloudKit not configured, actual signed preflight documented; CI/device acceptance pending. See YUME_3_ECOSYSTEM.md. No merge/final release.
 
 - Shared package revision for this branch: 12ed7322e9979ccece9a9ab36468008d6e7ef8e2.
+
+- 2026-12-29: ecosystem3/09-11-intelligence-offline-engines uses shared discovery, offline-work and media-continuity policies. Native Home discovery shelf, bounded persistent local chapter queue (explicit restart resume, source and account scoped), quota pause without automatic deletion, shared player/reader rules. No file migration or remote media sync. CI/device validation pending; no merge or release.
+
+- Shared package revision for this branch: 805c2e13ca45beec186410c82dd4e5199d1ed119.

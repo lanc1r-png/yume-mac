@@ -96,7 +96,8 @@ final class UniversalSearchModel: ObservableObject {
             let favorites = FavoritesStore.store(for: site).items
             let pinned = QuickAccessStore.shared.items.filter { $0.site == site.key }.map(\.anime)
             let known = history.items.map(\.anime) + favorites + pinned
-            let offline = site.isRanobe ? OfflineStore.shared.entries : site.isManga ? OfflineStore.manga.entries : [:]
+            let store = site.isManga ? OfflineStore.manga : OfflineStore.shared
+            let offline = site.isBook ? store.entries : [:]
             let knownSlugs = Dictionary(grouping: known, by: \.id).mapValues { Set($0.compactMap(\.slugUrl)) }
             let otherSite = site.isHentai ? LibSite.manga : LibSite.hentai
             let otherHistory: HistoryStore = site.isHentai ? .manga : .hentai
@@ -119,7 +120,7 @@ final class UniversalSearchModel: ObservableObject {
                 }
             }
             for a in known { insert(a, downloaded: false) }
-            for entry in offline.values {
+            for entry in offline.values where store.accepts(entry.novel, site: site) {
                 // Older Manga/Hentai share a manifest. Use an explicit site id or an exact known slug;
                 // do not infer ownership of an unknown record from its numeric id.
                 let explicit = entry.novel.siteIDs.map { ids in ids.contains(Int(site.id) ?? -1)
@@ -127,7 +128,7 @@ final class UniversalSearchModel: ObservableObject {
                 let knownMatch = entry.novel.slugUrl.map {
                     knownSlugs[entry.novel.id]?.contains($0) == true && otherSlugs[entry.novel.id]?.contains($0) != true
                 } ?? false
-                if site.isRanobe || explicit || (entry.novel.siteIDs == nil && knownMatch) {
+                if entry.sourceSite == site.key || site.isRanobe || explicit || (entry.novel.siteIDs == nil && knownMatch) {
                     insert(entry.novel, downloaded: !entry.files.isEmpty)
                 }
             }

@@ -40,6 +40,7 @@ final class AuthStore: ObservableObject {
     }
 
     func signIn(access: String, refresh: String?) async {
+        user = nil
         token = access
         Keychain.set(access, key: "lib.token")
         await RequestGate.engine.clearMetadataCache()
@@ -101,6 +102,7 @@ final class AuthStore: ObservableObject {
             let data = try await AnimelibAPI.shared.rawData("/auth/me", token: t)
             guard let root = J.obj(data) as? [String: Any] else { throw APIError.badURL }
             let d = (root["data"] as? [String: Any]) ?? root
+            guard token == t else { return }
             guard let id = J.int(d["id"]) else { throw APIError.badURL }
             let st = d["login_streak"] as? [String: Any]
             user = ProfileUser(id: id,
@@ -114,6 +116,7 @@ final class AuthStore: ObservableObject {
             error = nil
             if user?.cover == nil { await loadCover(id: id, token: t) }
         } catch {
+            guard token == t else { return }
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 signOut()
                 self.error = "Сессия закончилась, войдите снова"

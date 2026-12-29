@@ -7,6 +7,7 @@ import Security
 import Network
 import Combine
 import ImageIO
+import YumeCore
 import CoreImage
 import UniformTypeIdentifiers
 import PhotosUI
@@ -1085,6 +1086,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let site = LibSite.current
 
+    @AppStorage("discovery.mode.v3") private var discoveryMode: DiscoveryMode = .balanced
     @State private var confirmClear = false
     @State private var showAllHistory = false
     @State private var readRefresh = 0
@@ -1107,6 +1109,87 @@ struct HomeView: View {
         guard !pool.isEmpty else { return nil }
         let day = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 1
         return pool[day % pool.count]
+    }
+
+    private func discoveryTraits(_ anime: Anime) -> DiscoveryTraits {
+        DiscoveryTraits(genres: anime.genres?.map(\.title) ?? [],
+                        tags: anime.tags?.map(\.title) ?? [], authors: anime.authors?.map(\.title) ?? [])
+    }
+
+    private func discoveryProjection(_ pool: [Anime]) -> (matches: [DiscoveryMatch], titles: [Int: Anime], known: [Int: Anime], hidden: Set<Int>) {
+        let historyIDs = Set(history.items.map { $0.anime.id })
+        let favoriteIDs = Set(favorites.items.map(\.id))
+        let collected = personalStore.collections(site: site).reduce(into: Set<Int>()) { $0.formUnion($1.members) }
+        let hidden = Set(personalStore.snapshot.personal.compactMap { key, value -> Int? in
+            guard key.hasPrefix(site.key + ":"), value.hiddenFromRecommendations else { return nil }
+            return Int(key.dropFirst(site.key.count + 1))
+        })
+        let known = Dictionary((favorites.items + history.items.map(\.anime)).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let seeds = known.values.sorted { $0.id < $1.id }.map { anime -> DiscoverySeed in
+            let p = personalStore.personal(anime.id, site: site)
+            return DiscoverySeed(traits: discoveryTraits(anime), status: favMeta.status(anime, site: site)?.rawValue,
+                                 rating: p.rating, heardOf: historyIDs.contains(anime.id), favorite: favoriteIDs.contains(anime.id),
+                                 rereading: p.rereading, collected: collected.contains(anime.id), hidden: p.hiddenFromRecommendations)
+        }
+        let excluded = favoriteIDs.union(historyIDs).union(collected).union(hidden)
+            .union(pool.filter { favMeta.status($0, site: site) != nil }.map(\.id))
+        let ranked = DiscoveryPolicy.rank(pool.map { DiscoveryCandidate(id: $0.id, traits: discoveryTraits($0)) },
+                                          seeds: seeds, excluded: excluded)
+        let matches = DiscoveryPolicy.arrange(ranked, mode: discoveryMode, limit: 6)
+        let titles = Dictionary(pool.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return (matches, titles, known, hidden)
+    }
+
+    @ViewBuilder private var discoveryShelf: some View {
+        let pool = vm.popular + vm.top + vm.fresh + vm.newest
+        if !site.isHentai && !pool.isEmpty {
+            let projection = discoveryProjection(pool)
+            let hidden = projection.hidden
+            let titles = projection.titles
+            let known = projection.known
+            let matches = projection.matches
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Для вас").font(.title3.bold())
+                    Spacer()
+                    Picker("Подборка", selection: $discoveryMode) {
+                        Text("Баланс").tag(DiscoveryMode.balanced)
+                        Text("По вкусу").tag(DiscoveryMode.familiar)
+                        Text("Новое").tag(DiscoveryMode.explore)
+                    }.pickerStyle(.segmented).frame(maxWidth: 280)
+                }
+                if !hidden.isEmpty {
+                    Menu("Скрытые · \(hidden.count)") {
+                        ForEach(hidden.sorted(), id: \.self) { id in
+                            Button((titles[id] ?? known[id])?.displayTitle ?? "Тайтл №\(id)") {
+                                personalStore.setRecommendationHidden(id, site: site, hidden: false)
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                if matches.isEmpty {
+                    Text("Нет новых подходящих тайтлов в загруженном каталоге.").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(matches) { match in
+                    if let anime = titles[match.id] {
+                        HStack(spacing: 12) {
+                            TitleLink(anime: anime) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    AnimeRow(anime: anime, light: true)
+                                    Text(match.reasons.isEmpty ? "Знакомство с каталогом" : match.reasons.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain)
+                            Button {
+                                personalStore.setRecommendationHidden(anime.id, site: site, hidden: true)
+                            } label: { Image(systemName: "eye.slash") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Не интересно: " + anime.displayTitle)
+                        }
+                    }
+                }
+            }.padding(16).modifier(HomeSurface())
+        }
     }
 
     private var hasFeeds: Bool {
@@ -1327,6 +1410,7 @@ struct HomeView: View {
                         header
                         EcosystemHomeBanner(visibleSite: site.key)
                         if !history.items.isEmpty || todayPick != nil { featured(layout) }
+                        discoveryShelf
                         historySection(layout)
                         if vm.error != nil { loadingNotice }
                         if !vm.fresh.isEmpty {
