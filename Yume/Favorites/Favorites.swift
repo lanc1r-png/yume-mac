@@ -58,11 +58,13 @@ final class FavoritesStore: ObservableObject {
             if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
         }
         UserDefaults.standard.set(Array(now), forKey: idsKey)
+        EcosystemSync.shared.libraryChanged()
     }
 
     func clear() {
         items = []
         UserDefaults.standard.removeObject(forKey: key)
+        EcosystemSync.shared.libraryChanged()
     }
 
     func addIfNeeded(_ a: Anime) {
@@ -71,6 +73,7 @@ final class FavoritesStore: ObservableObject {
         guard let data = try? JSONEncoder().encode(next) else { return }
         UserDefaults.standard.set(data, forKey: key)
         items = next
+        EcosystemSync.shared.libraryChanged()
     }
 
     func toggle(_ a: Anime) {
@@ -83,7 +86,23 @@ final class FavoritesStore: ObservableObject {
         if let d = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(d, forKey: key)
         }
+        EcosystemSync.shared.libraryChanged()
     }
+    /// Sync modifies local membership without contacting a provider or firing haptics.
+    func importEcosystem(_ updates: [(Int, Anime?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (id, value) in updates {
+            if let value {
+                if !next.contains(where: { $0.id == id }) { next.append(value) }
+            } else { next.removeAll { $0.id == id } }
+        }
+        guard next != items else { return }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
+    }
+
 }
 
 // MARK: - Списки избранного: статусы, сортировка, «Продолжить»
@@ -330,6 +349,7 @@ final class FavMetaStore: ObservableObject {
         guard let data = try? JSONEncoder().encode(all) else { return }
         UserDefaults.standard.set(data, forKey: key)
         items = all
+        EcosystemSync.shared.libraryChanged()
     }
 
     func applySiteStatuses(_ list: [(Anime, ListStatus?)], site: String) {
@@ -406,7 +426,22 @@ final class FavMetaStore: ObservableObject {
 
     private func save() {
         if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) }
+        EcosystemSync.shared.libraryChanged()
     }
+    /// Preserve provider metadata and local counters; import only explicit status values.
+    func importEcosystem(_ updates: [(String, String?)]) throws {
+        guard !updates.isEmpty else { return }
+        var next = items
+        for (name, status) in updates {
+            var value = next[name] ?? FavMeta()
+            value.status = status
+            next[name] = value
+        }
+        let bytes = try JSONEncoder().encode(next)
+        UserDefaults.standard.set(bytes, forKey: key)
+        items = next
+    }
+
 }
 
 /// Статистика по жанрам из профиля на сайте (`/user/{id}/stats`) — отдельно для каждой платформы.

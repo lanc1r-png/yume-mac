@@ -5,3 +5,7 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - Extracted shared SmartNetworkPolicy unchanged; standalone regression runner checks source blob integrity before compiling. No changes to transport or rate-limit behavior. CI pending.
 
 - 2026-12-29: ecosystem3/03-05-continuity pins shared YumeCore at e9055f4f8cf144d8fe8da03d607ae26c00d00243. Manual, explicitly confirmed progress exchange, legacy storage protection and local checkpoint, existing dashboard continuation, rewatch semantics. See YUME_3_CONTINUITY.md for limitations and QA. No merge or final release. CI pending.
+
+- 2026-12-29: ecosystem3/06-08-auto-library-continuity adds opt-in persistent-folder active sync, typed shared library ledger, explicit deletions, chapter-open set, Home resume and source-image/text anchor improvements. CloudKit not configured, actual signed preflight documented; CI/device acceptance pending. See YUME_3_ECOSYSTEM.md. No merge/final release.
+
+- Shared package revision for this branch: 12ed7322e9979ccece9a9ab36468008d6e7ef8e2.

@@ -47,6 +47,7 @@ struct MangaReaderView: View {
     @State private var showChapters = false
     @State private var pendingPage: Int?
     @State private var jumpTick = 0
+    @State private var pendingFraction: Double? = nil
     @State private var showComments = false
     /// Комментарии загружаются только по кнопке нижней панели.
     @State private var commentsCache = ChapterCommentsCache()
@@ -198,10 +199,16 @@ struct MangaReaderView: View {
 
     private func persistPos(at page: Int? = nil) {
         guard let ch = chapter, activeChapter, visionMode != nil || (pendingPage == nil && stripZoomTarget == nil) else { return }
-        let n = DesktopReaderPolicy.clamp(page ?? (visionMode != nil ? visionPage : shown), count: pages.count)
+        let strip = vertical && visionMode == nil && page == nil
+        let top = strip ? scroller.stripFrames.filter { $0.value.height > 0 && $0.value.minY <= 0 && $0.value.maxY > 0 }.keys.min() : nil
+        let n = DesktopReaderPolicy.clamp(page ?? (visionMode != nil ? visionPage : (top ?? shown)), count: pages.count)
         let pct = pages.count > 1 ? n * 100 / (pages.count - 1) : 100
+        let fraction: Double? = strip ? scroller.stripFrames[n].map {
+            Double(min(0.999999, max(0, -$0.minY / max($0.height, 1))))
+        } : nil
         ReadPosStore.shared.set(readKey, ReadPos(c: ch.id, p: n, b: 0, pct: pct, t: Int(Date().timeIntervalSince1970),
-                                               n: pages.count, mangaPageID: pages[n].sourceID))
+                                               n: pages.count, mangaPageID: pages[n].sourceID,
+                                               continuitySourcePage: pages[n].sourcePage, continuityFraction: fraction))
     }
 
     private var vertical: Bool {
@@ -231,6 +238,7 @@ struct MangaReaderView: View {
         loadedChapterID = nil
         loading = true
         pendingPage = nil
+        pendingFraction = nil
         stripZoomTarget = nil
         scroller.stripFrames = [:]
         scroller.readyStripPages.removeAll()
@@ -602,6 +610,16 @@ struct MangaReaderView: View {
                     guard activeChapter, stripZoomTarget == nil else { return }
                     if let target = pendingPage {
                         guard let frame = frames[target], frame.maxY > 0, frame.minY < geo.size.height else { return }
+                        if let fraction = pendingFraction, fraction > 0, let offset = scroller.readingOffset {
+                            // Align the selected source-image point to the viewport top,
+                            // not a screen-relative SwiftUI anchor.
+                            scroller.scroll(toReadingOffset: offset + frame.minY + frame.height * CGFloat(min(0.999999, max(0, fraction))))
+                            pendingFraction = nil
+                            pendingPage = nil
+                            scrollPage = target
+                            return // wait for actual new geometry before persisting
+                        }
+                        pendingFraction = nil
                         pendingPage = nil
                         scrollPage = target
                         persistPos()
@@ -720,6 +738,7 @@ struct MangaReaderView: View {
         if vertical {
             stripZoomTarget = nil
             guard pendingPage != nil || n != scrollPage else { return }
+            pendingFraction = nil
             pendingPage = n
             current = n
             scrollPage = n
@@ -1062,6 +1081,7 @@ struct MangaReaderView: View {
         }
         .onChange(of: vertical) { _, v in
             guard activeChapter else { return }
+            pendingFraction = nil
             if v {
                 let target = DesktopReaderPolicy.clamp(current, count: pages.count)
                 if target > 0 { pendingPage = target; scrollPage = target; jumpTick += 1 }
@@ -1135,6 +1155,7 @@ struct MangaReaderView: View {
             Button("OK") { exportError = nil }
         } message: { Text(exportError ?? "") }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = Settings.bool("set.keepAwake", true) }
+        .modifier(EcosystemReaderGuard())
         .onDisappear {
             persistPos()
             ReadPosStore.shared.flush()
@@ -1246,6 +1267,7 @@ struct MangaReaderView: View {
         sliderValue = 0
         sliding = false
         pendingPage = nil
+        pendingFraction = nil
         stripZoomTarget = nil
         scroller.stripFrames = [:]
         scroller.readyStripPages.removeAll()
@@ -1259,14 +1281,16 @@ struct MangaReaderView: View {
                 return
             }
             let savedHere = saved.flatMap { $0.c == ch.id ? $0 : nil }
-            let restored = DesktopReaderPolicy.restore(index: savedHere?.p ?? 0,
+            let portable = savedHere?.continuitySourcePage.flatMap { ordinal in result.firstIndex(where: { $0.sourcePage == ordinal }) }
+            let restored = portable ?? DesktopReaderPolicy.restore(index: savedHere?.p ?? 0,
                                                        sourceID: savedHere?.mangaPageID,
                                                        sourceIDs: result.map(\.sourceID))
             pages = result
             current = restored
             scrollPage = restored
             sliderValue = Double(restored)
-            pendingPage = vertical && restored > 0 ? restored : nil
+            pendingFraction = vertical ? savedHere?.continuityFraction : nil
+            pendingPage = vertical && (restored > 0 || (pendingFraction ?? 0) > 0) ? restored : nil
             jumpTick += 1
             loadedChapterID = ch.id
             loading = false
