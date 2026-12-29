@@ -109,7 +109,7 @@ struct DesktopHomeLayout {
 /// Desktop preferences are available independently of the currently selected
 /// content platform. Search navigates to matching categories, not hidden rows.
 enum DesktopSettingsSection: String, CaseIterable, Identifiable {
-    case general, appearance, manga, novel, playback, downloads, account, backup, advanced
+    case general, appearance, manga, novel, playback, downloads, account, ecosystem, backup, advanced
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -121,6 +121,7 @@ enum DesktopSettingsSection: String, CaseIterable, Identifiable {
         case .downloads: return "Загрузки"
         case .account: return "Аккаунт и профиль"
         case .backup: return "Данные и копии"
+        case .ecosystem: return "Экосистема"
         case .advanced: return "Дополнительно"
         }
     }
@@ -134,6 +135,7 @@ enum DesktopSettingsSection: String, CaseIterable, Identifiable {
         case .downloads: return "arrow.down.circle"
         case .account: return "person.crop.circle"
         case .backup: return "externaldrive"
+        case .ecosystem: return "link"
         case .advanced: return "wrench.and.screwdriver"
         }
     }
@@ -147,6 +149,7 @@ enum DesktopSettingsSection: String, CaseIterable, Identifiable {
         case .downloads: return "скачанное офлайн offline диск место лимит wifi"
         case .account: return "аватар шапка вход выход статистика активность"
         case .backup: return "кэш cache резервная копия бэкап импорт экспорт сброс история избранное"
+        case .ecosystem: return "yume sync синхронизация устройства connect nino нино telegram интеграции папка icloud диагностика подключения уведомления"
         case .advanced: return "сеть запросы диагностика разработчик лог журнал api версия"
         }
     }

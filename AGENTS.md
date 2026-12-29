@@ -19,3 +19,7 @@ Keep native macOS design and bundle ID; do not merge to main or delete user data
 - 2026-12-29 · ecosystem3/13-connect: separate opt-in Connect publisher, validated and confirmed local resume routes. Shared contract pinned to Stage 13 iOS commit; Nino reads a limited folder projection. No server, auto push, remote library writes, signing changes or final merge. See YUME_3_CONNECT.md; device and CI verification pending.
 
 - Stage 13 shared package revision: 22794f98445f0f14eb7194cfb4d6f943f1cc3a46.
+
+- 2026-12-29 · ecosystem3/14-hub: new searchable native Ecosystem Hub, common observed status and device-file metadata, diagnostics and local Documents fallback. Existing native sync/backup formats and signing retained. Shared package pin Stage 14; see YUME_3_HUB.md. No live bridge deployment, merge or final release. Stage 13 Mac CI passed; Stage 14 CI/device QA pending.
+
+- Stage 14 shared package pin: 7ce151e592a732e5213129845a8a69264d40c218.

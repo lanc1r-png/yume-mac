@@ -35,6 +35,8 @@ struct ContinuitySettingsView: View {
     @State private var preview: Preview?
     @State private var lastSite: ContinuitySite?
     @State private var consent = false
+    @State private var localExportURL: URL?
+    @State private var localExportScope: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -54,7 +56,23 @@ struct ContinuitySettingsView: View {
                 Button { choose(folder: false) } label: { SwiftUI.Label("Импортировать прогресс", systemImage: "square.and.arrow.down") }
             }
             .buttonStyle(.bordered)
-            .disabled(!consent || busy || preview != nil)
+            .disabled(!consent || busy || preview != nil || ecosystem.mediaActive)
+            Divider()
+            Text("Папка приложения Yume").font(.subheadline.weight(.semibold))
+            Text("Если системный выбор папки недоступен, создайте файл в Yume / Yume-Exchange. Это ручной обмен, не облачная синхронизация. На другом устройстве поместите файл под именем Yume-Progress-Incoming.json в эту папку и проверьте импорт.")
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 10) {
+                Button { exportLocal() } label: { SwiftUI.Label("Сохранить прогресс в папку Yume", systemImage: "internaldrive") }
+                Button { readLocal() } label: { SwiftUI.Label("Проверить входящий файл в папке Yume", systemImage: "doc.badge.arrow.up") }
+                if let url = localExportURL, consent, let scope = localExportScope, (try? ContinuityBridge.scope()) == scope {
+                    ShareLink(item: url) { SwiftUI.Label("Поделиться сохранённым файлом", systemImage: "square.and.arrow.up") }
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!consent || busy || preview != nil || ecosystem.mediaActive)
+            if ecosystem.enabled {
+                Text("Отключите автообмен, чтобы выполнить ручной обмен.").font(.caption).foregroundStyle(.secondary)
+            }
             if let preview {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Проверка изменений").font(.subheadline.weight(.semibold))
@@ -73,7 +91,7 @@ struct ContinuitySettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Button(preview.folder ? "Применить и опубликовать" : "Применить импорт") { apply(preview) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!consent || busy)
+                        .disabled(!consent || busy || ecosystem.mediaActive)
                     Button("Отмена", role: .cancel) { self.preview = nil }
                         .disabled(busy)
                 }
@@ -92,9 +110,7 @@ struct ContinuitySettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         .disabled(ecosystem.enabled)
         .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : [.json],
                       allowsMultipleSelection: false) { result in
@@ -113,19 +129,54 @@ struct ContinuitySettingsView: View {
     }
 
     private func choose(folder: Bool) {
-        guard consent else { return }
+        guard consent, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
         pickingFolder = folder; status = ""; lastSite = nil; importing = true
     }
 
     private func exportFile() {
         do {
-            guard consent else { return }
+            guard consent, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
             let scope = try ContinuityBridge.scope()
             let data = try ContinuityBridge.envelope().encoded()
             try ContinuityBridge.bindScope(scope)
             document = ContinuityExportDocument(data: data)
             status = ""; exporting = true
         } catch { status = error.localizedDescription }
+    }
+
+    private func exportLocal() {
+        guard consent, !busy, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
+        busy = true; localExportURL = nil; localExportScope = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let scope = try ContinuityBridge.scope()
+                let envelope = try ContinuityBridge.envelope()
+                let documents = BackupManager.autoURL.deletingLastPathComponent()
+                try ContinuityBridge.bindScope(scope)
+                let url = try await Task.detached(priority: .utility) {
+                    try HubLocalFiles.writeProgress(envelope, documents: documents)
+                }.value
+                guard consent, (try? ContinuityBridge.scope()) == scope else {
+                    status = "Файл создан локально до изменения разрешений. Поделиться им сейчас нельзя."
+                    return
+                }
+                localExportURL = url; localExportScope = scope
+                status = "Сохранён Yume-Exchange/" + HubLocalFiles.outboundName
+            } catch {
+                status = "Не удалось сохранить файл. Проверьте папку Yume; существующий файл другого аккаунта или повреждённый файл не заменяется."
+            }
+        }
+    }
+
+    private func readLocal() {
+        guard consent, !busy, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
+        do {
+            let url = try HubLocalFiles.incoming(documents: BackupManager.autoURL.deletingLastPathComponent())
+            read(url: url, folder: false)
+        } catch {
+            status = "В папке Yume-Exchange нет допустимого " + HubLocalFiles.inboundName
+        }
     }
 
     private func receive(url: URL, folder: Bool, scope: String) async throws -> [ContinuityEnvelope] {
@@ -141,13 +192,14 @@ struct ContinuitySettingsView: View {
     }
 
     private func read(url: URL, folder: Bool) {
-        guard consent, !busy else { return }
+        guard consent, !busy, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
         busy = true
         Task { @MainActor in
             defer { busy = false }
             do {
                 let scope = try ContinuityBridge.scope()
                 let remote = try await receive(url: url, folder: folder, scope: scope)
+                guard consent, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
                 let plan = ContinuityPlan.merge(local: try ContinuityBridge.snapshot(), remote: remote)
                 preview = Preview(url: url, folder: folder, scope: scope, remote: remote, plan: plan)
                 status = ""
@@ -169,7 +221,7 @@ struct ContinuitySettingsView: View {
                     status = ContinuityError.stalePreview.localizedDescription
                     return
                 }
-                guard consent else { return }
+                guard consent, !ecosystem.enabled, !ecosystem.mediaActive, !ecosystem.busy else { return }
                 try ContinuityBridge.bindScope(old.scope)
                 let count = try ContinuityBridge.apply(plan.accepted)
                 applied = count

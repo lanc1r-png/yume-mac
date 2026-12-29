@@ -20,20 +20,22 @@ struct EcosystemSettingsPanel: View {
             if sync.enabled {
                 SwiftUI.Label(sync.readableScope ? "Личная папка подключена" : "Обмен приостановлен", systemImage: sync.readableScope ? "checkmark.circle" : "pause.circle")
                     .font(.subheadline.weight(.medium))
-                if let date = sync.lastSuccess {
+                if sync.readableScope, let date = sync.lastSuccess {
                     Text("Последний обмен: " + date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
                 }
-                Text("Других файлов устройств: \(sync.devices) · Конфликты: \(sync.conflicts)")
-                    .font(.caption).foregroundStyle(.secondary)
+                if sync.readableScope {
+                    Text("Других устройств по файлам: \(sync.devices) · Конфликты: \(sync.conflicts)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(sync.libraryEnabled ? "Прогресс, избранное, коллекции, статусы, история открытых глав и закладки с заметками." : "Только прогресс чтения и просмотра.")
                     .font(.subheadline)
-                if let count = sync.mergedOpenedChapters {
+                if sync.readableScope, let count = sync.mergedOpenedChapters {
                     Text("Уникальных открытых глав в общей истории: \(count)").font(.caption).foregroundStyle(.secondary)
                 }
                 if sync.busy { ProgressView("Обмен данными…") }
                 Button { Task { await sync.sync(force: true, requireActive: false) } } label: { SwiftUI.Label("Синхронизировать сейчас", systemImage: "arrow.triangle.2.circlepath") }
-                    .buttonStyle(.borderedProminent).disabled(sync.busy || !sync.readableScope)
-                if !sync.pendingDeletions.isEmpty {
+                    .buttonStyle(.borderedProminent).disabled(sync.busy || sync.mediaActive || !sync.readableScope)
+                if sync.readableScope, !sync.pendingDeletions.isEmpty {
                     Text("Удаления с других устройств: \(sync.pendingDeletions.count). Они не применяются без подтверждения.")
                         .font(.subheadline)
                     ScrollView {
@@ -67,8 +69,7 @@ struct EcosystemSettingsPanel: View {
             Text("Автообмен при активном приложении примерно раз в минуту и после закрытия ридера/плеера. В фоне работа не гарантируется. CloudKit: не настроен в текущей подписи. Приватные источники, токены, скачанные файлы и суммарные счётчики активности не передаются.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .fileImporter(isPresented: $picker, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             do {
                 guard consent, let url = try result.get().first else { return }
