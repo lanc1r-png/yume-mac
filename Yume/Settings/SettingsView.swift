@@ -94,7 +94,6 @@ struct SettingsView: View {
     @AppStorage("off.wifi") private var offWifi = false
     @AppStorage("off.prefetch") private var offPrefetch = false
     @AppStorage("off.limitGB") private var offLimit = 0
-    @AppStorage("off.overflow") private var offOverflow = "refuse"
     @ObservedObject private var mangaOffline = OfflineStore.manga
     @ObservedObject private var novelOffline = OfflineStore.shared
     private var offline: OfflineStore { LibSite.current.isManga ? mangaOffline : novelOffline }
@@ -480,8 +479,9 @@ struct SettingsView: View {
             .padding(.vertical, 6)
             if offLimit > 0 {
                 rowDivider
-                segRow("При превышении", $offOverflow, [("refuse", "Отказаться"), ("purge", "Удалять прочитанное")])
-                textRow("Занято \(fmtBytes(OfflineStore.usedBytes)) из \(offLimit) ГБ. «Отказаться» — загрузка встанет на лимите, «Удалять прочитанное» — сначала сотрутся самые давние прочитанные главы.")
+                Text("При превышении лимита очередь ставится на паузу. Скачанные главы не удаляются автоматически.")
+                    .font(.caption).foregroundStyle(.secondary)
+                textRow("Занято \(fmtBytes(OfflineStore.usedBytes)) из \(offLimit) ГБ.")
             }
             rowDivider
             toggleRow("wifi", "Только по Wi‑Fi", nil, $offWifi)
@@ -489,10 +489,10 @@ struct SettingsView: View {
             toggleRow("arrow.down.to.line", "Докачивать вперёд", "Предзагрузка следующих глав, где поддерживается", $offPrefetch)
             if MacNavigationPolicy.platform(platform).supportsDownloads && offline.totalBytes > 0 {
                 rowDivider
-                actionRow("trash.fill", "Удалить все загрузки", LibSite.current.isManga ? "Манга и HentaiLib используют общее хранилище" : "Хранилище ранобэ", tint: .red) { confirmOffline = true }
+                actionRow("trash.fill", "Удалить все загрузки", "Только для текущей платформы; отмените активные загрузки заранее", tint: .red) { confirmOffline = true }
             }
         }
-        .confirmationDialog("Удалить все скачанные главы из текущего хранилища?", isPresented: $confirmOffline, titleVisibility: .visible) {
+        .confirmationDialog("Удалить скачанные главы текущей платформы?", isPresented: $confirmOffline, titleVisibility: .visible) {
             Button("Удалить", role: .destructive) { offline.removeAll() }
         }
     }

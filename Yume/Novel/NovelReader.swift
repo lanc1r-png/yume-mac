@@ -1065,7 +1065,7 @@ struct NovelReaderView: View {
                                 indent: $indentOn, dim: $dimV, warm: $warmV, mode: $mode, anim: $novelAnim,
                                 activeTheme: activeTheme,
                                 canSearch: mode == "pages",
-                                downloaded: chapters.indices.contains(index) && store.isDownloaded(novel.id, chapters[index].id),
+                                downloaded: chapters.indices.contains(index) && store.isDownloaded(novel, chapters[index].id, site: networkSite),
                                 onSearch: {
                                     showReaderSettings = false
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { showSearch = true }
@@ -1077,10 +1077,10 @@ struct NovelReaderView: View {
                                 onDownload: {
                                     guard chapters.indices.contains(index) else { return }
                                     let cur = chapters[index]
-                                    if store.isDownloaded(novel.id, cur.id) {
+                                    if store.isDownloaded(novel, cur.id, site: networkSite) {
                                         store.remove(novel: novel.id, chapter: cur.id)
                                     } else {
-                                        DownloadManager.shared.enqueue(novel: novel, all: chapters, targets: [cur])
+                                        DownloadManager.shared.enqueue(novel: novel, all: chapters, targets: [cur], site: networkSite)
                                     }
                                 })
         }
@@ -1180,7 +1180,7 @@ struct NovelReaderView: View {
         scheduleHistory(ch)
         do {
             let result: [ReaderBlock]
-            if let local = store.blocks(novel: novel.id, chapter: ch.id) { result = local }
+            if store.accepts(novel, site: networkSite), let local = store.blocks(novel: novel.id, chapter: ch.id) { result = local }
             else { result = try await NovelService.content(slug: slug, chapter: ch, site: networkSite) }
             guard !Task.isCancelled, generation == loadGeneration, chapterID == ch.id else { return }
             restore(result, for: ch)
@@ -1189,7 +1189,7 @@ struct NovelReaderView: View {
             if result.isEmpty { error = "Текст главы пуст или недоступен." }
             else if Settings.bool("off.prefetch", false), index + 1 < chapters.count, LibSite.current == networkSite {
                 DownloadManager.shared.enqueue(novel: novel, all: chapters,
-                    targets: Array(chapters[(index + 1)..<min(index + 4, chapters.count)]))
+                    targets: Array(chapters[(index + 1)..<min(index + 4, chapters.count)]), site: networkSite)
             }
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }

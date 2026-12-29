@@ -66,6 +66,7 @@ struct RootView: View {
                 await MacLaunchSmoke.probe(platform: platform, route: router.tab)
                 return
             }
+            _ = DownloadManager.shared // Restore local queue without auto-resuming interrupted jobs.
             // Give the first window time to render, then inspect the backup once
             // on a background worker; network refresh is independent of disk I/O.
             Task { await FavUpdater.refreshIfDue() }

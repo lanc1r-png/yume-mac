@@ -105,6 +105,17 @@ final class LibraryCollectionsStore: ObservableObject {
         return true
     }
 
+    @discardableResult func setRecommendationHidden(_ id: Int, site: LibSite, hidden: Bool) -> Bool {
+        guard id > 0, !site.isHentai else { return false }
+        var updated = snapshot
+        let key = LibrarySnapshot.key(site: site.key, title: id)
+        var value = updated.personal[key] ?? LibraryPersonal()
+        value.hiddenFromRecommendations = hidden
+        if value == LibraryPersonal() { updated.personal.removeValue(forKey: key) }
+        else { updated.personal[key] = value }
+        return persist(updated)
+    }
+
     func addTag(_ tag: String, titles: Set<Int>, site: LibSite) {
         let tags = LibraryCollectionPolicy.normalizedTags(tag)
         guard !tags.isEmpty else { return }
@@ -144,9 +155,9 @@ final class LibraryCollectionsStore: ObservableObject {
         let competing = Dictionary(grouping: otherTitles, by: \.id)
         var verified = Set<Int>()
         for anime in titles {
-            guard let entry = offline.entries[anime.id] else { continue }
+            guard let entry = offline.entries[anime.id], offline.accepts(anime, site: site) else { continue }
             let rival = competing[anime.id]?.first { $0.slugUrl == entry.novel.slugUrl }?.slugUrl
-            guard LibraryCollectionPolicy.ownsOffline(site: site.key, siteID: Int(site.id) ?? -1,
+            guard entry.sourceSite == site.key || LibraryCollectionPolicy.ownsOffline(site: site.key, siteID: Int(site.id) ?? -1,
                     otherSiteID: site.isManga ? Int(otherSite.id) : nil, storedSiteIDs: entry.novel.siteIDs,
                     storedSlug: entry.novel.slugUrl, knownSlug: anime.slugUrl, competingSlug: rival) else { continue }
             if entry.files.keys.contains(where: { offline.isDownloaded(anime.id, $0) }) { verified.insert(anime.id) }

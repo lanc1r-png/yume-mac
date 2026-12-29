@@ -1,12 +1,14 @@
 import Foundation
+#if canImport(YumeCore)
+import YumeCore
+#endif
 
 /// Pure decisions shared by the player and regression suite.
 enum DesktopPlaybackPolicy {
     static func validTime(_ value: Double) -> Bool { value.isFinite && value >= 0 }
 
     static func position(_ value: Double, duration: Double) -> Double? {
-        guard validTime(value) else { return nil }
-        return duration.isFinite && duration > 0 ? min(value, duration) : value
+        MediaContinuityPolicy.position(value, duration: duration)
     }
 
     static func quality(_ names: [String], preferred: String?) -> Int? {
@@ -21,9 +23,7 @@ enum DesktopPlaybackPolicy {
     }
 
     static func resume(_ saved: Double, duration: Double) -> Double {
-        guard let value = position(saved, duration: duration), value > 1 else { return 0 }
-        if duration.isFinite && duration > 0 && value / duration >= 0.92 { return 0 }
-        return value
+        MediaContinuityPolicy.resume(saved, duration: duration)
     }
 
     /// The caller supplies monotonic elapsed time (not wall-clock time).
